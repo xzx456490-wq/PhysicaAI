@@ -20,7 +20,6 @@ const ImpactDustShader = preload("res://shaders/sandbox_impact_dust.gdshader")
 const IMPACT_TRAIL_LIMIT := 32
 const IMPACT_TRACE_SAMPLES := 40
 var impact_effects: Array = []
-var queued_impacts: Array = []
 var impact_traces: Dictionary = {} # UID -> sampled integrator positions, never extrapolated
 var impact_trail_node: MeshInstance3D
 var impact_trail_material: ShaderMaterial
@@ -162,7 +161,7 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	# Wall time, independent of simulation speed/pause; reset to a local origin for shader precision.
 	var now := Time.get_ticks_usec()
-	if not impact_effects.is_empty() or not queued_impacts.is_empty() or not impact_traces.is_empty():
+	if not impact_effects.is_empty() or not impact_traces.is_empty():
 		_update_impacts(now)
 	if reveal_start_us >= 0: update_reveal(now)
 	if art_clock_us == 0: art_clock_us = now
@@ -802,7 +801,6 @@ func _reset_impacts() -> void:
 			effect.node.visible = false
 			effect.node.queue_free()
 	impact_effects.clear()
-	queued_impacts.clear()
 	impact_traces.clear()
 	impact_trail_node.mesh = null
 	impact_demo_lighting = false
@@ -860,25 +858,11 @@ func _consume_impacts() -> void:
 		if event.get("type", "") not in ["merge", "fragment", "capture"] or not event.has("position"): continue
 		if impact_effects.is_empty(): impact_clock = now
 		_track_new_fragments(event)
-		var earliest := now
-		if int(event.get("generation", 0)) > 0:
-			# A chain resolved in one physics tick still has distinct, auditable
-			# optical flashes. Only presentation is staggered, never the solver.
-			for active in impact_effects:
-				if active.event_id in event.get("parent_event_ids", []):
-					earliest = maxi(earliest, int(active.start_us)+260000)
-			if not queued_impacts.is_empty():
-				earliest = maxi(earliest, int(queued_impacts.back().start_us)+260000)
-		if earliest <= now and queued_impacts.is_empty():
-			_draw_impact(event, now)
-		else:
-			queued_impacts.append({"event": event, "start_us": earliest})
-			if queued_impacts.size() > 12: queued_impacts.pop_front()
+		_draw_impact(event,now)
 
-# Directions are velocity samples for unresolved optical grains, not additional bodies.
-# Derive the fan plane from the real contact; stratify into unequal jets so it does
-# not read as uniformly spaced radial sparks. All per-instance data is immutable.
-func _impact_spray(parent: Node3D, label: String, shader: Shader, count: int, span: float, axes: Array[Vector3], weights: Array[float], rng: RandomNumberGenerator, cloud: bool) -> ShaderMaterial:
+# Test-particle optics only. Use an outward conical curtain biased by the projected
+# approach; velocities are sampled once, then remain fixed in the dilute limit.
+func _impact_spray(parent: Node3D, label: String, shader: Shader, count: int, radius: float, axis: Vector3, sweep: Vector3, incidence: float, rng: RandomNumberGenerator, unresolved: bool) -> ShaderMaterial:
 	var node := MultiMeshInstance3D.new()
 	node.name = label
 	var mm := MultiMesh.new()
@@ -888,29 +872,28 @@ func _impact_spray(parent: Node3D, label: String, shader: Shader, count: int, sp
 	q.size = Vector2.ONE * 2.0
 	mm.mesh = q
 	mm.instance_count = count
-	mm.custom_aabb = AABB(-Vector3.ONE * span * 3.0, Vector3.ONE * span * 6.0)
+	var wing := axis.cross(sweep).normalized()
 	for i in count:
-		var roll := rng.randf()
-		var k := 0
-		while k < weights.size()-1 and roll > weights[k]: k += 1
-		var axis := axes[k]
-		var side := axis.cross(Vector3.UP if absf(axis.y)<0.94 else Vector3.RIGHT).normalized()
-		var cross_axis := axis.cross(side).normalized()
-		var broad := (0.27 if k<2 else 0.47) * (0.83 if cloud else 1.0)
-		var theta := rng.randf()*TAU
-		var offset := sqrt(rng.randf())*(0.23 + broad * rng.randf_range(0.40,1.7))
-		var v := (axis + side*cos(theta)*offset + cross_axis*sin(theta)*offset*0.82).normalized()
-		var speed := 0.13 + pow(rng.randf(),1.65) * (1.26 if k<2 else 0.96)
-		if cloud: speed *= 0.76
-		v *= speed/1.55
+		var deep := rng.randf() < 0.20
+		var phi := rng.randf() * TAU
+		# Continuous cone with asymmetric brightness, not prescribed separate fireworks.
+		# Oblique impacts preferentially throw more fast material downrange.
+		var half_angle := deg_to_rad(rng.randf_range(10.0,82.0) if deep else rng.randfn(51.0,9.0))
+		var theta := clampf(half_angle - (1.0-incidence)*0.53*cos(phi),0.06,1.49)
+		var ray := axis*cos(theta) + (sweep*cos(phi)+wing*sin(phi))*sin(theta)
+		var energy_bias := 0.82 + (1.0-incidence)*0.65*cos(phi)
+		var v := ray * minf(0.97,energy_bias*(0.13 + 1.03*pow(rng.randf(),1.60)))
 		mm.set_instance_transform(i,Transform3D.IDENTITY)
 		mm.set_instance_custom_data(i,Color(v.x*0.5+0.5,v.y*0.5+0.5,v.z*0.5+0.5,rng.randf()))
 	node.multimesh = mm
+	# Positions are driven in-shader. Document a bounded lifetime/extent and
+	# disable shadows on translucent particles; outside this extent we never draw.
+	mm.custom_aabb = AABB(-Vector3.ONE * radius * 20.0, Vector3.ONE * radius * 40.0)
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var material := ShaderMaterial.new()
 	material.shader = shader
-	material.set_shader_parameter("effect_size",span)
-	material.render_priority = 2 if cloud else 3
+	material.set_shader_parameter("effect_size",radius)
+	material.render_priority = 1 if unresolved else 2
 	node.material_override = material
 	parent.add_child(node)
 	return material
@@ -918,110 +901,103 @@ func _impact_spray(parent: Node3D, label: String, shader: Shader, count: int, sp
 func _draw_impact(event: Dictionary, now: int) -> void:
 	var id := int(event.event_id)
 	var kind: String = event.type
-	var center: Vector3 = Simulation.vector(event.get("contact_position", event.position)) * WORLD_PER_AU
-	var normal := Simulation.vector(event.get("contact_normal", [0.0,0.0,0.0])).normalized()
-	var approach := Simulation.vector(event.get("impact_direction", [0.0,0.0,0.0])).normalized()
+	# The solver has a capture threshold but no accretion/jet/radiation model.
+	if kind=="capture": return
+	var center: Vector3 = Simulation.vector(event.get("contact_position",event.position))*WORLD_PER_AU
+	var normal := Simulation.vector(event.get("contact_normal",[0.0,0.0,0.0])).normalized()
+	var approach := Simulation.vector(event.get("impact_direction",[0.0,0.0,0.0])).normalized()
 	if normal.length_squared()<0.5: normal = -approach if approach.length_squared()>0.5 else Vector3.RIGHT
-	var plane := approach - approach.dot(normal)*normal
-	var nozzle := (normal + plane*0.58).normalized()
-	var radius := 0.000012
-	for i in sim.bodies.size():
-		if sim.bodies[i].get("uid", -1) == event.get("survivor_uid", -2):
-			radius = maxf(radius, visual_radius(i))
-			break
-	var speed := float(event.get("impact_speed",0.0))
-	var intensity := clampf(0.72+0.14*log(1.0+maxf(0.0,speed)), 0.70, 1.7)
-	var span := maxf(radius*(5.2 if kind=="fragment" else 3.6),shown_distance*0.16)
-	# Do not screen-fill off-camera micro impacts, including tiny dust at overview scale.
-	span = minf(span,minf(radius*9.0,maxf(radius*3.0,shown_distance*0.34)))
+	var tangent := (approach-approach.dot(normal)*normal).normalized()
+	if tangent.length_squared()<0.5:
+		tangent = normal.cross(Vector3.UP if absf(normal.y)<0.94 else Vector3.RIGHT).normalized()
+	var incidence := clampf(float(event.get("incidence",1.0)),0.0,1.0)
+	var tilt := 0.66*(1.0-incidence)
+	var axis := (normal+tangent*tilt).normalized()
+	var sweep := (tangent-axis*tangent.dot(axis)).normalized()
+	var total_volume := 0.0
+	var total_mass := 0.0
+	var drift := Vector3.ZERO
+	for part in event.get("fragment_details",[]):
+		total_volume += pow(maxf(0.0,float(part.radius_au)),3.0)
+		var mass := maxf(0.0,float(part.mass_solar))
+		total_mass += mass
+		drift += Simulation.vector(part.velocity_au_yr)*mass
+	if total_mass>0.0: drift *= WORLD_PER_AU/total_mass
+	if total_volume<=0.0:
+		for body in sim.bodies:
+			if body.get("uid",-1)==event.get("survivor_uid",-2):
+				total_volume = pow(maxf(0.0,float(body.get("physical_radius",0.0))),3.0)
+				break
+	var radius := pow(total_volume,1.0/3.0)*WORLD_PER_AU
+	var speed := float(event.get("impact_speed",0.0))*WORLD_PER_AU
+	if radius<=0.0 or speed<=0.0: return
+	var strength := clampf(log(1.0+maxf(0.0,float(event.get("coupled_energy",0.0)))/maxf(1e-30,float(event.get("binding_estimate",0.0))))/log(65.0),0.0,1.0)
+	var crossing := 1.50 * radius / speed
 	var anchor := Node3D.new()
 	add_child(anchor)
 	anchor.position = center
 	var quad := QuadMesh.new()
-	quad.size = Vector2.ONE * span
+	quad.size = Vector2.ONE * radius * 2.4
 	var flash := MeshInstance3D.new()
 	flash.name = "ContactFlash"
 	flash.mesh = quad
 	flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var flash_mat := ShaderMaterial.new()
 	flash_mat.shader = ImpactShader
-	flash_mat.set_shader_parameter("impact_kind",1 if kind=="fragment" else (2 if kind=="capture" else 0))
-	flash_mat.set_shader_parameter("impact_axis", nozzle)
-	flash_mat.set_shader_parameter("variant",float(id % 97)*0.39)
-	flash_mat.set_shader_parameter("intensity",intensity)
-	flash_mat.render_priority = 4
+	flash_mat.set_shader_parameter("intensity",lerpf(0.50,1.0,strength) if kind=="fragment" else strength*0.48)
+	flash_mat.render_priority = 3
 	flash.material_override = flash_mat
 	anchor.add_child(flash)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = id*9137 + 53
-	var tan_axis := plane.normalized()
-	if tan_axis.length_squared()<0.5:
-		tan_axis = nozzle.cross(Vector3.UP if absf(nozzle.y)<0.94 else Vector3.RIGHT).normalized()
-	var side_axis := nozzle.cross(tan_axis).normalized()
-	var debris_axis: Array[Vector3] = []
-	var com_velocity := Vector3.ZERO
-	var ejected_mass := 0.0
-	for part in event.get("fragment_details",[]):
-		var m := float(part.get("mass_solar",0.0))
-		com_velocity += Simulation.vector(part.velocity_au_yr) * m
-		ejected_mass += m
-	if ejected_mass > 0.0: com_velocity /= ejected_mass
-	for part in event.get("fragment_details",[]):
-		var out := Simulation.vector(part.velocity_au_yr) - com_velocity
-		if out.length_squared()>0.000000000001: debris_axis.append(out.normalized())
-	var v1 := (nozzle*0.70 + tan_axis*0.77 + side_axis*0.24).normalized()
-	var v2 := (nozzle*0.81 - tan_axis*0.64 - side_axis*0.27).normalized()
-	# Align the strongest lobes to the departing numerical remnants if present.
-	for v in debris_axis:
-		if v.dot(nozzle)>0.1:
-			if v.dot(tan_axis)>0.0: v1 = (v1*0.45+v).normalized()
-			else: v2 = (v2*0.45+v).normalized()
-	var axes: Array[Vector3] = [v1,v2,(-nozzle*0.67-tan_axis*0.6+side_axis*0.55).normalized(),(side_axis*0.83+tan_axis*0.58).normalized(),(-side_axis*0.9-nozzle*0.45).normalized(),-nozzle]
-	var weights: Array[float] = [0.34,0.59,0.73,0.84,0.93,1.0]
-	var energy_ratio := maxf(0.0,float(event.get("coupled_energy",0.0))) / maxf(1e-30,float(event.get("binding_estimate",0.0)))
-	var strength := clampf(log(1.0+energy_ratio)/log(65.0),0.0,1.0)
-	var shattered := kind=="fragment"
-	var grain_count := roundi(lerpf(680.0,1580.0,strength)) if shattered else (20 if kind=="capture" else 30)
-	if quality=="eco": grain_count = maxi(12,roundi(grain_count*0.28))
-	var spray_span := span*(lerpf(0.86,1.46,strength) if shattered else 0.25)
-	var sparks_mat := _impact_spray(anchor,"EjectaGrains",EjectaGlintsShader,grain_count,spray_span,axes,weights,rng,false)
-	var cloud_mat: ShaderMaterial = null
-	if shattered:
-		cloud_mat = _impact_spray(anchor,"DustCloud",ImpactDustShader,18 if quality=="eco" else roundi(lerpf(33.0,57.0,strength)),spray_span,axes,weights,rng,true)
-	if kind=="capture": sparks_mat.set_shader_parameter("palette",Vector3(0.62,0.36,2.05))
-	impact_effects.append({"node":anchor,"flash":flash_mat,"sparks":sparks_mat,"dust":cloud_mat,"age":0.0,"event_id":id,"type":kind,
-		"start_us":now,"center":center,"surface_normal":normal,"axis":nozzle,"grain_count":grain_count,
-		"contact_t":float(event.get("time",sim.time)), "drift":com_velocity*WORLD_PER_AU,"span":spray_span})
+	var grains := 0
+	var sparks_mat: ShaderMaterial = null
+	var dust_mat: ShaderMaterial = null
+	if kind=="fragment":
+		grains = roundi(lerpf(850.0,2140.0,strength))
+		var haze := roundi(lerpf(104.0,250.0,strength))
+		if quality=="eco":
+			grains = roundi(grains*0.28)
+			haze = roundi(haze*0.40)
+		sparks_mat = _impact_spray(anchor,"EjectaGrains",EjectaGlintsShader,grains,radius,axis,sweep,incidence,rng,false)
+		dust_mat = _impact_spray(anchor,"DustCloud",ImpactDustShader,haze,radius,axis,sweep,incidence,rng,true)
+	var preview_light := camera.global_basis.z.rotated(Vector3.UP,-0.65) if impact_demo_lighting else Vector3.ZERO
+	impact_effects.append({"node":anchor,"flash":flash_mat,"sparks":sparks_mat,"dust":dust_mat,"age":0.0,
+		"event_id":id,"type":kind,"start_us":now,"center":center,"flash_node":flash,"surface_normal":normal,"axis":axis,"grain_count":grains,
+		"contact_t":float(event.get("time",sim.time)),"drift":drift,"span":radius,"crossing":crossing,"preview_light":preview_light})
 	if impact_effects.size()>8:
 		var expired: Dictionary=impact_effects.pop_front()
 		expired.node.visible=false
 		expired.node.queue_free()
 
 func _update_impacts(now: int) -> void:
-	# Don't lose an entire short exposure to one frame of shader warm-up.
 	var elapsed := clampf(float(now-impact_clock)/1000000.0,0.0,0.085)
 	impact_clock=now
 	for i in range(impact_effects.size()-1,-1,-1):
 		var effect: Dictionary=impact_effects[i]
-		effect.age += elapsed
-		var phase: float = effect.age / (2.65 if effect.type=="fragment" else 0.96)
-		if phase>=1.0:
+		var age := maxf(0.0,sim.time-float(effect.contact_t))
+		effect.age = age
+		# Dimensionless time since contact, in crossing times. Mid-flight pausing
+		# freezes expansion. The fade is optical, not a simulated temperature.
+		var travel := age/float(effect.crossing)
+		var offset: Vector3 = effect.drift*age
+		if travel>=(6.4 if effect.type=="fragment" else 0.72):
 			effect.node.visible=false
 			effect.node.queue_free()
 			impact_effects.remove_at(i)
-		else:
-			# The flash stays at the actual point of contact. The unresolved dust cloud
-			# follows bulk momentum, bounded if an observer fast-forwards the solver.
-			var drift: Vector3 = (effect.drift*maxf(0.0,sim.time-float(effect.contact_t))).limit_length(float(effect.span)*0.92)
-			effect.sparks.set_shader_parameter("bulk_offset",drift)
-			if effect.dust != null:
-				effect.dust.set_shader_parameter("phase",phase)
-				effect.dust.set_shader_parameter("bulk_offset",drift)
-			effect.flash.set_shader_parameter("phase",minf(1.0,phase*(2.0 if effect.type=="fragment" else 1.0)))
-			effect.sparks.set_shader_parameter("phase",phase)
-	if not queued_impacts.is_empty() and now >= int(queued_impacts.front().start_us):
-		var pending: Dictionary=queued_impacts.pop_front()
-		_draw_impact(pending.event,now)
+			continue
+		# Follow bulk drift with the emitter transform itself, so frustum culling
+		# cannot erase a dust sheet just because the whole system moves quickly.
+		effect.node.position = effect.center + offset
+		effect.flash_node.position = -offset
+		effect.flash.set_shader_parameter("travel",travel)
+		var light_direction: Vector3 = effect.preview_light
+		if is_instance_valid(celestial.primary_star):
+			light_direction = (celestial.primary_star.position-(effect.center+offset)).normalized()
+		for material in [effect.sparks,effect.dust]:
+			if material == null: continue
+			material.set_shader_parameter("travel",travel)
+			material.set_shader_parameter("light_direction",light_direction)
 	var lines: Array=[]
 	var colors: Array=[]
 	for uid in impact_traces.keys():
@@ -1033,7 +1009,7 @@ func _update_impacts(now: int) -> void:
 		if trace.points.size()<2: continue
 		lines.append(trace.points)
 		var glow := Color("ffc98f") if int(trace.generation)==0 else Color("ffc2a1")
-		glow.a = 0.36*(1.0-smoothstep(2.2,4.2,float(trace.age)))
+		glow.a = (0.11 if impact_demo_lighting else 0.36)*(1.0-smoothstep(2.2,4.2,float(trace.age)))
 		colors.append(glow)
 	impact_trail_node.mesh = null if lines.is_empty() else ribbon_mesh(lines,colors)
 
@@ -1263,7 +1239,7 @@ func update_camera() -> void:
 	# Close celestial views are photographic, not path overlays. The real
 	# history keeps sampling; it is fully visible in the overview.
 	var focused_celestial: bool = (focus_id >= 0 or earth_moon_composed) and sim != null and sim.mode in ["orbit", "three_body"]
-	trail_material.set_shader_parameter("view_opacity", gallery if focused_celestial else (0.30 if impact_demo_lighting else 1.0))
+	trail_material.set_shader_parameter("view_opacity", gallery if focused_celestial else (0.08 if impact_demo_lighting else 1.0))
 
 func interrupt_flight() -> void:
 	if flight_start_us >= 0: release_view()
