@@ -211,7 +211,9 @@ func near_earth(animate: bool = true, dusk: bool = false) -> bool:
 		orbital_closeup = true
 		solar_closeup = false
 		overview_composed = false
-		azimuth = 1.42 if dusk else 1.04 # offset from current sun-facing longitude
+		# Compose against the Sun once, keeping the camera stable as the
+		# accelerated orbit changes its bearing. Follow position only.
+		azimuth = sun_heading(id) + (1.42 if dusk else 1.04)
 		elevation = 0.20
 		update_camera()
 		return true
@@ -707,7 +709,6 @@ func update_camera() -> void:
 	var gallery := 1.0 if overview_composed and sim != null and sim.mode == "orbit" else 0.0
 	var framing := Vector3.ZERO # yaw, pitch and roll relative to the body-centred view
 	if orbital_closeup and focus_id >= 0 and focus_id < bodies_visual.size():
-		bearing += sun_heading(focus_id)
 		var limb_angle := asin(clampf(focus_radius / maxf(distance, 0.001), 0.0, 0.999))
 		framing = Vector3(limb_angle * -0.26, limb_angle * 0.62, limb_angle * 0.16)
 	elif solar_closeup:
