@@ -8,6 +8,8 @@ https://creativecommons.org/licenses/by/4.0/
 Used textures: Sun, Earth day/night/clouds/normal/specular, Mars,
 Jupiter, Saturn, Saturn rings, stars + Milky Way.
 Earth normal/specular maps converted from TIF to PNG for import.
+For this release, larger source maps were resized to a maximum
+longest edge of 4096 px with the original aspect ratio retained.
 All maps use GPU compression and mipmaps during Godot import.
 Textures are based on NASA and other imagery; source authors have
 adjusted colors and filled some gaps. These are visual resources,
