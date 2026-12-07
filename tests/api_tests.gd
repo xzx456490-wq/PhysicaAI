@@ -14,6 +14,7 @@ func query(path: String) -> void:
 	check("HTTP请求结束 " + path, not app.ai.busy)
 func run() -> void:
 	app = load("res://main.tscn").instantiate()
+	app.solar_only = false
 	root.add_child(app)
 	await process_frame
 	app.run_tool("set_paused", {"paused": true}, false)

@@ -58,7 +58,7 @@ func _send() -> void:
 	var headers = PackedStringArray(["Content-Type: application/json"])
 	if not api_key.is_empty():
 		headers.append("Authorization: Bearer " + api_key)
-	var payload = {"model": model, "messages": messages, "tools": Router.definitions(), "tool_choice": "auto", "stream": false, "temperature": 0.2}
+	var payload = {"model": model, "messages": messages, "tools": Router.definitions(router.app.solar_only), "tool_choice": "auto", "stream": false, "temperature": 0.2}
 	request_started_ms = Time.get_ticks_msec()
 	var err: int = request_node.request(endpoint, headers, HTTPClient.METHOD_POST, JSON.stringify(payload))
 	if err != OK:

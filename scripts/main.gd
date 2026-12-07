@@ -8,6 +8,8 @@ const AIClient = preload("res://scripts/ai_client.gd")
 const Chart = preload("res://scripts/chart.gd")
 const TITLES = {"orbit": "行星轨道", "three_body": "八字三体", "rigid": "刚体碰撞", "lorenz": "洛伦兹吸引子", "double_pendulum": "双摆"}
 var sim = Simulation.new()
+# The shipping product is solar-only. Existing tests can still exercise the archived engine.
+var solar_only := true
 var lab
 var router
 var ai
@@ -17,6 +19,15 @@ var chat_panel: PanelContainer
 var transcript: RichTextLabel
 var actions: RichTextLabel
 var connection_hint: Label
+var settings_button: Button
+var settings_form: VBoxContainer
+var settings_endpoint: LineEdit
+var settings_model: LineEdit
+var settings_key: LineEdit
+var settings_note: Label
+var settings_save: Button
+var settings_cancel: Button
+var settings_was_expanded := false
 var previous_action_state: String = ""
 var live_chart_paragraph: int = -1
 var reveal_tween: Tween
@@ -42,6 +53,7 @@ var saved_endpoint: String = ""
 var saved_model: String = ""
 
 func _ready() -> void:
+	if OS.is_debug_build() and "--desktop-smoke" in OS.get_cmdline_user_args(): solar_only = false
 	router = Router.new(self)
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--data-dir="):
@@ -100,6 +112,7 @@ func build_ui() -> void:
 	viewport_box.add_child(viewport3d)
 	lab = Lab.new()
 	lab.sim = sim
+	lab.solar_navigation = solar_only
 	viewport3d.add_child(lab)
 	viewport_box.gui_input.connect(func(event):
 		if event is InputEventMouseButton and event.pressed:
@@ -170,6 +183,28 @@ func build_ui() -> void:
 	var input_row = HBoxContainer.new()
 	input_row.add_theme_constant_override("separation", 16)
 	column.add_child(input_row)
+	settings_button = Button.new()
+	settings_button.name = "ApiSettingsButton"
+	settings_button.accessibility_name = "API 设置"
+	settings_button.tooltip_text = "API 设置"
+	settings_button.custom_minimum_size = Vector2(32, 32)
+	settings_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	settings_button.focus_mode = Control.FOCUS_ALL
+	settings_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	for state in ["normal", "hover", "pressed", "focus"]:
+		var shell := StyleBoxFlat.new()
+		shell.bg_color = Color("1a283c") if state == "normal" else Color("293e58")
+		shell.border_color = Color("506078") if state == "normal" else Color("9bbdeb")
+		shell.set_border_width_all(1)
+		shell.set_corner_radius_all(16)
+		shell.draw_center = state != "focus"
+		settings_button.add_theme_stylebox_override(state, shell)
+	var icon_img := Image.new()
+	icon_img.load_svg_from_string('<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"><g fill="none" stroke="#d3e4ff" stroke-width="1.5" stroke-linejoin="round"><path d="m10.2 3-.5 2.2-1.6.9-2.2-.6-1.8 3.1 1.6 1.6v1.9l-1.6 1.6 1.8 3.1 2.2-.6 1.6.9.5 2.2h3.6l.5-2.2 1.6-.9 2.2.6 1.8-3.1-1.6-1.6v-1.9l1.6-1.6-1.8-3.1-2.2.6-1.6-.9-.5-2.2z"/><circle cx="12" cy="11.2" r="3.15"/></g></svg>')
+	settings_button.icon = ImageTexture.create_from_image(icon_img)
+	settings_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	settings_button.pressed.connect(toggle_api_settings)
+	input_row.add_child(settings_button)
 	prompt_box = LineEdit.new()
 	prompt_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	prompt_box.placeholder_text = default_placeholder()
@@ -200,12 +235,132 @@ func build_ui() -> void:
 	chart.size = Vector2(720, 150)
 	chart_viewport.add_child(chart)
 
+func api_field(host: Container, caption: String, hint: String, confidential := false) -> LineEdit:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	host.add_child(row)
+	var label := Label.new()
+	label.text = caption
+	label.custom_minimum_size.x = 64
+	label.add_theme_color_override("font_color", Color("a9bed8"))
+	row.add_child(label)
+	var field := LineEdit.new()
+	field.accessibility_name = caption
+	field.placeholder_text = hint
+	field.secret = confidential
+	field.max_length = 4096 if confidential else 1024
+	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	field.custom_minimum_size.y = 32
+	for state in ["normal", "focus"]:
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color("141f30")
+		style.border_color = Color("324359") if state == "normal" else Color("83a9d4")
+		style.set_corner_radius_all(7)
+		style.set_border_width_all(1)
+		style.content_margin_left = 9
+		style.content_margin_right = 8
+		field.add_theme_stylebox_override(state, style)
+	row.add_child(field)
+	return field
+
+func toggle_api_settings() -> void:
+	if settings_form != null:
+		close_api_settings()
+		return
+	if ai.busy or awaiting_key: return
+	settings_was_expanded = transcript.visible
+	transcript.hide()
+	var host := chat_panel.get_child(0) as VBoxContainer
+	settings_form = VBoxContainer.new()
+	settings_form.name = "ApiSettingsWithinChat"
+	settings_form.add_theme_constant_override("separation", 8)
+	host.add_child(settings_form)
+	host.move_child(settings_form, 0)
+	var heading := Label.new()
+	heading.text = "模型连接"
+	heading.add_theme_font_size_override("font_size", 17)
+	settings_form.add_child(heading)
+	settings_endpoint = api_field(settings_form, "接口地址", "https://api.deepseek.com/chat/completions")
+	settings_model = api_field(settings_form, "模型名", "deepseek-flash")
+	settings_key = api_field(settings_form, "API Key", "仅本次使用，不写入磁盘", true)
+	settings_endpoint.text = ai.endpoint
+	settings_model.text = ai.model
+	settings_key.placeholder_text = "已有会话密钥；不更换可留空" if not ai.api_key.is_empty() else "云端服务填写密钥；本机可留空"
+	settings_note = Label.new()
+	settings_note.text = "地址与模型保存在本机；更换地址不会沿用旧密钥。"
+	settings_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	settings_note.add_theme_font_size_override("font_size", 12)
+	settings_note.add_theme_color_override("font_color", Color("a3b5cc"))
+	settings_form.add_child(settings_note)
+	var buttons := HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	buttons.add_theme_constant_override("separation", 8)
+	settings_form.add_child(buttons)
+	settings_cancel = Button.new()
+	settings_cancel.text = "取消"
+	settings_cancel.pressed.connect(close_api_settings)
+	buttons.add_child(settings_cancel)
+	settings_save = Button.new()
+	settings_save.text = "保存设置"
+	settings_save.pressed.connect(apply_api_settings)
+	buttons.add_child(settings_save)
+	settings_endpoint.text_submitted.connect(func(_ignored): settings_model.grab_focus())
+	settings_model.text_submitted.connect(func(_ignored): settings_key.grab_focus())
+	settings_key.text_submitted.connect(func(_ignored): apply_api_settings())
+	prompt_box.editable = false
+	prompt_box.focus_mode = Control.FOCUS_NONE
+	settings_endpoint.grab_focus()
+
+func close_api_settings() -> void:
+	if settings_form == null: return
+	settings_key.clear()
+	settings_form.get_parent().remove_child(settings_form)
+	settings_form.queue_free()
+	settings_form = null
+	settings_key = null
+	settings_endpoint = null
+	settings_model = null
+	settings_note = null
+	settings_save = null
+	settings_cancel = null
+	prompt_box.editable = true
+	prompt_box.focus_mode = Control.FOCUS_ALL
+	transcript.visible = settings_was_expanded
+	settings_button.grab_focus()
+
+func apply_api_settings() -> void:
+	if settings_form == null or ai.busy or awaiting_key: return
+	var url := settings_endpoint.text.strip_edges()
+	var model_id := settings_model.text.strip_edges()
+	if not AIClient.valid_endpoint(url):
+		settings_note.text = "请输入完整 HTTPS 接口路径；HTTP 仅限本机，不要在地址里放密钥。"
+		settings_endpoint.grab_focus()
+		return
+	if model_id.is_empty() or model_id.contains(" ") or model_id.contains("\t"):
+		settings_note.text = "请输入服务商的模型 ID，不要留空或包含空格。"
+		settings_model.grab_focus()
+		return
+	var candidate := settings_key.text.strip_edges()
+	if (not candidate.is_empty() and (url.contains(candidate) or model_id.contains(candidate))) or (not ai.api_key.is_empty() and (url.contains(ai.api_key) or model_id.contains(ai.api_key))):
+		settings_note.text = "密钥只能填在 API Key 栏。"
+		return
+	# Only public settings go into ConfigFile; apply live changes only if disk write succeeded.
+	if persist_api_endpoint(url, model_id) != OK:
+		settings_note.text = "设置未保存：请检查应用数据目录是否可写。"
+		return
+	if not candidate.is_empty() or url != ai.endpoint: ai.api_key = candidate
+	ai.endpoint = url
+	ai.model = model_id
+	close_api_settings()
+	log_message("设置", "API 设置已保存，尚未发送网络请求。")
+
 func resize_chat() -> void:
 	chat_panel.custom_minimum_size.x = minf(size.x - 48.0, maxf(480.0, size.x * 0.66))
 	if transcript != null:
 		transcript.custom_minimum_size.y = minf(250, maxf(58.0, size.y * 0.45 - 114.0))
 
 func create_experiment(which: String) -> void:
+	if solar_only and which != "orbit": return
 	retire_live_chart()
 	sim.reset(which)
 	lab.setup()
@@ -341,7 +496,7 @@ func submit_chat(raw: String) -> void:
 	elif ai.busy:
 		log_message("Physica", "模型仍在处理，可输入 /取消；已执行的工具操作会保留。")
 	elif ai.endpoint.is_empty() or ai.model.is_empty():
-		log_message("Physica", "当前离线，尚未连接大模型。输入 /帮助 查看离线命令；例如 /实验 双摆。连接方式：/连接 完整接口地址 模型ID，然后 /密钥。")
+		log_message("Physica", "当前离线，尚未连接大模型。输入 /帮助 查看离线命令；例如 /总览 或 /聚焦 土星。连接方式：/连接 完整接口地址 模型ID，然后 /密钥。")
 	else:
 		prompt_box.placeholder_text = "模型正在思考 / 调用实际实验工具…   /取消"
 		ai.send_prompt(text)
@@ -354,8 +509,17 @@ func local_command(text: String) -> void:
 		return
 	match command:
 		"/帮助":
+			if solar_only:
+				log_message("太阳系操作", "单击选中，双击或 F 飞近；拖动旋转；Shift＋拖动、中键或双指滚动事件平移，并退出跟随。滚轮或捏合缩放。H 或 /总览 回到太阳系；Esc 先退出聊天，聊天收起时退出跟随。Alt＋拖动仅在暂停后编辑天体位置。\n/实验 太阳系  /暂停  /继续  /重置  /撤销  /速度 0.1–4\n/聚焦 天体名  /近轨 黄昏  /日缘  /解锁  /图表 能量|速度|距离  /添加  /数据\n/画质 节能|高|超高  /对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整接口地址 模型ID  /密钥  /清除密钥  /取消")
+				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
+			if solar_only:
+				if parts.size() == 2 and parts[1] in ["太阳系", "sun", "轨道", "orbit"]:
+					run_tool("create_experiment", {"mode": "orbit"})
+				else:
+					log_message("Physica", "此版只提供太阳系。使用 /实验 太阳系 重开，或 /总览 只重设视角。")
+				return
 			var names = {"轨道": "orbit", "三体": "three_body", "刚体": "rigid", "洛伦兹": "lorenz", "双摆": "double_pendulum"}
 			if parts.size() == 2:
 				run_tool("create_experiment", {"mode": names.get(parts[1], parts[1])})
@@ -411,6 +575,9 @@ func local_command(text: String) -> void:
 		"/总览":
 			lab.overview()
 			log_message("镜头", "已切换至总览。行星盘面按展示需要放大；位置与轨迹仍来自计算和采样。" if sim.mode == "orbit" else "已切换至总览目标。")
+		"/解锁":
+			lab.release_view()
+			log_message("镜头", "已解除天体跟随。")
 		"/对照":
 			if parts.size() == 3 and parts[1].is_valid_float() and parts[2].is_valid_float():
 				show_result("compare_experiments", router.execute("compare_experiments", {"duration": parts[1].to_float(), "perturbation": parts[2].to_float()}))
@@ -530,11 +697,15 @@ func _process(_dt: float) -> void:
 func refresh_chat_actions() -> void:
 	var arrival: bool = lab.startup_flight and lab.flight_start_us >= 0
 	var state: String = "%s|%s|%s|%s|%s|%s" % [sim.paused, ai.busy, not ai.endpoint.is_empty() and not ai.model.is_empty(), awaiting_key, undo_stack.is_empty(), arrival]
+	if solar_only: state += "|%d|%s" % [lab.focus_id, lab.overview_composed]
 	if state == previous_action_state: return
 	previous_action_state = state
+	settings_button.disabled = ai.busy or awaiting_key
 	connection_hint.text = "密钥输入" if awaiting_key else ("等待模型" if ai.busy else ("模型已配置" if not ai.endpoint.is_empty() and not ai.model.is_empty() else "本地模式"))
 	if arrival and not awaiting_key and not ai.busy:
 		connection_hint.text = "Esc 跳过入场"
+	if solar_only and not awaiting_key and not ai.busy:
+		connection_hint.text = ("跟随 " + str(sim.bodies[lab.focus_id].name) if lab.focus_id >= 0 and lab.focus_id < sim.bodies.size() else ("总览" if lab.overview_composed else "自由观察")) + " · H 总览"
 	actions.clear()
 	if awaiting_key:
 		actions.add_text("密钥仅用于本次运行。Esc 取消输入。")
@@ -563,6 +734,11 @@ func _on_chat_action(command) -> void:
 
 func _input(event: InputEvent) -> void:
 	if not ready_done or not event is InputEventKey or not event.pressed or event.echo: return
+	if settings_form != null:
+		if event.keycode == KEY_ESCAPE:
+			close_api_settings()
+			get_viewport().set_input_as_handled()
+		return
 	if event.keycode != KEY_ESCAPE and event.keycode != KEY_TAB: return
 	if event.keycode == KEY_TAB:
 		chat_pinned = not transcript.visible
@@ -576,6 +752,8 @@ func _input(event: InputEvent) -> void:
 			prompt_box.text = ""
 			prompt_box.secret = false
 			prompt_box.placeholder_text = default_placeholder()
+		elif solar_only:
+			if not transcript.visible and not prompt_box.has_focus(): lab.release_view()
 		else:
 			lab.skip_flight()
 		prompt_box.release_focus()
@@ -585,12 +763,16 @@ func _input(event: InputEvent) -> void:
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not event is InputEventKey or not event.pressed or event.echo: return
-	if prompt_box.has_focus():
+	if prompt_box.has_focus() or settings_form != null:
 		return
 	match event.keycode:
 		KEY_ENTER, KEY_KP_ENTER: prompt_box.grab_focus()
 		KEY_SPACE: run_tool("set_paused", {"paused": not sim.paused}, false)
 		KEY_R: run_tool("create_experiment", {"mode": sim.mode}, false)
+		KEY_H:
+			if solar_only: lab.overview()
+		KEY_F:
+			if solar_only and selected_id >= 0: lab.focus_body(selected_id)
 		KEY_F11:
 			var current: int = DisplayServer.window_get_mode()
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if current == DisplayServer.WINDOW_MODE_FULLSCREEN else DisplayServer.WINDOW_MODE_FULLSCREEN)
@@ -606,11 +788,14 @@ func log_message(who: String, text: String) -> void:
 	transcript.show()
 	last_message_ms = Time.get_ticks_msec()
 
+func persist_api_endpoint(endpoint: String, model_id: String) -> Error:
+	var cfg := ConfigFile.new()
+	cfg.set_value("api", "endpoint", endpoint)
+	cfg.set_value("api", "model", model_id)
+	return cfg.save(data_directory.path_join("settings.cfg"))
+
 func save_settings() -> void:
-	var cfg = ConfigFile.new()
-	cfg.set_value("api", "endpoint", ai.endpoint)
-	cfg.set_value("api", "model", ai.model)
-	cfg.save(data_directory.path_join("settings.cfg"))
+	persist_api_endpoint(ai.endpoint, ai.model)
 
 func load_settings() -> void:
 	var cfg = ConfigFile.new()
@@ -628,12 +813,15 @@ func load_experiment(path: String) -> Dictionary:
 		return Router.fail("模型请求期间请先取消，再载入存档")
 	var result = Storage.read_experiment(path)
 	if not result.ok: return result
+	if solar_only and result.data.mode != "orbit":
+		return Router.fail("此版仅载入太阳系存档；旧实验文件未删除，可用旧版本打开。")
 	var before: Dictionary = capture_undo("load_experiment")
 	create_experiment(result.data.mode)
 	sim.restore(result.data)
 	Engine.time_scale = sim.time_scale
 	if sim.mode == "rigid": lab.restore_rigids(sim.rigid_state.duplicate(true))
 	else: lab.rebuild_visuals()
+	if solar_only: lab.overview()
 	lab.freeze_rigids(sim.paused)
 	sample_clock = 0.0
 	chart.queue_redraw()
