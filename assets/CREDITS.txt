@@ -1,0 +1,21 @@
+Physica AI — Asset credits / 资源署名
+
+Solar System Scope / INOVE
+Source: https://www.solarsystemscope.com/textures/
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Used textures: Sun, Earth day/night/clouds/normal/specular, Mars,
+Jupiter, Saturn, Saturn rings, stars + Milky Way.
+Earth normal/specular maps converted from TIF to PNG for import.
+All maps use GPU compression and mipmaps during Godot import.
+Textures are based on NASA and other imagery; source authors have
+adjusted colors and filled some gaps. These are visual resources,
+not complete scientific measurement data.
+
+Godot Engine 4.5.2 — MIT license
+https://godotengine.org/license/
+The full engine license is available in the chat command /许可.
+
+Universe Sandbox is a visual reference only. No code, UI or assets
+from Universe Sandbox are included or redistributed here.

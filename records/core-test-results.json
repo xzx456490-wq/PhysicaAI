@@ -1,0 +1,201 @@
+{
+	"engine": "4.5.2-stable (official)",
+	"failures": 0,
+	"platform": "macOS",
+	"results": [
+		{
+			"measured": 0.0000314768881840235632,
+			"passed": true,
+			"test": "地球相对太阳一年闭合误差 < 0.001 AU"
+		},
+		{
+			"measured": 0.000000000283191548012449193,
+			"passed": true,
+			"test": "太阳系10年最大相对能量误差 < 1e-6"
+		},
+		{
+			"measured": 0.00000000000000002738984179272784,
+			"passed": true,
+			"test": "太阳系动量模 < 1e-10"
+		},
+		{
+			"measured": 0.000000589179278157250833,
+			"passed": true,
+			"test": "三体10时间单位能量漂移 < 1e-4"
+		},
+		{
+			"measured": 0.000000154652862798682193,
+			"passed": true,
+			"test": "双摆20秒最大能量误差 < 1e-6"
+		},
+		{
+			"measured": {
+				"difference": 0.0000000637938512181209341,
+				"reference": [
+					-8.10813049931264018,
+					-9.39771841644371086,
+					25.5968630515258972
+				],
+				"rk4": [
+					-8.10813046344165755,
+					-9.3977183764852672,
+					25.5968630859678896
+				]
+			},
+			"passed": true,
+			"test": "Lorenz 1时间单位对细步长参考差 < 1e-4"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "13类非法工具请求被拒绝且状态不变"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "画质和相机聚焦不改变物理状态"
+		},
+		{
+			"measured": 0.00000600000000000000015,
+			"passed": true,
+			"test": "合法工具实际修改对象质量"
+		},
+		{
+			"measured": {
+				"duration": 1.0,
+				"final_position_difference": 0.00000977967379276187093,
+				"initial_perturbation": 0.0000100000000000000008,
+				"method": "从当前状态复制两个独立系统，扰动最后天体x / Lorenz x / 双摆第一角，再同步数值积分；当前场景保持原状态",
+				"ok": true,
+				"units": "AU · yr · M☉；能量 M☉·AU²/yr²；显示半径夸大"
+			},
+			"passed": true,
+			"test": "对照实验计算非零差且不修改现场"
+		},
+		{
+			"measured": {
+				"load": {
+					"ok": true,
+					"path": "res://records/test-user/roundtrip_orbit.json"
+				},
+				"state_error": 0.00000000000000001000007097528427
+			},
+			"passed": true,
+			"test": "存档往返 orbit"
+		},
+		{
+			"measured": {
+				"load": {
+					"ok": true,
+					"path": "res://records/test-user/roundtrip_three_body.json"
+				},
+				"state_error": 0.0
+			},
+			"passed": true,
+			"test": "存档往返 three_body"
+		},
+		{
+			"measured": {
+				"load": {
+					"ok": true,
+					"path": "res://records/test-user/roundtrip_rigid.json"
+				},
+				"state_error": 0.0
+			},
+			"passed": true,
+			"test": "存档往返 rigid"
+		},
+		{
+			"measured": {
+				"load": {
+					"ok": true,
+					"path": "res://records/test-user/roundtrip_lorenz.json"
+				},
+				"state_error": 0.0
+			},
+			"passed": true,
+			"test": "存档往返 lorenz"
+		},
+		{
+			"measured": {
+				"load": {
+					"ok": true,
+					"path": "res://records/test-user/roundtrip_double_pendulum.json"
+				},
+				"state_error": 0.0
+			},
+			"passed": true,
+			"test": "存档往返 double_pendulum"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "存档拒绝损坏数值"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "非法存档不修改当前场景"
+		},
+		{
+			"measured": {
+				"actual_y": 3.05843830108642578,
+				"difference": 0.0204366374015734209,
+				"elapsed": 0.500000000000001221,
+				"expected_y": 3.0788749384879992
+			},
+			"passed": true,
+			"test": "Godot刚体自由落体与解析解差 < 0.06m"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "暂停冻结实际刚体和仿真时间"
+		},
+		{
+			"measured": {
+				"before_pause": -6.13124656677246094,
+				"saved": -6.13124656677246094
+			},
+			"passed": true,
+			"test": "暂停保留刚体速度供继续和存档"
+		},
+		{
+			"measured": -6.13124656677246094,
+			"passed": true,
+			"test": "继续恢复暂停前刚体速度"
+		},
+		{
+			"measured": {
+				"kinetic_energy": 4.0,
+				"left_vx": -2.0,
+				"right_vx": 2.0
+			},
+			"passed": true,
+			"test": "实际刚体弹性碰撞交换速度并守恒能量"
+		},
+		{
+			"measured": {
+				"mu08_vx": 0.000056093558669090271,
+				"mu0_vx": 3.0
+			},
+			"passed": true,
+			"test": "真实地面接触的摩擦参数生效"
+		},
+		{
+			"measured": {
+				"csv": "/Users/xxz/School/AI/Classwork/PhysicaAI/records/test-user/reports/实验报告_2026-12-07T12-11-15-3780.csv",
+				"ok": true,
+				"report": "/Users/xxz/School/AI/Classwork/PhysicaAI/records/test-user/reports/实验报告_2026-12-07T12-11-15-3780.md",
+				"samples": 27
+			},
+			"passed": true,
+			"test": "报告与CSV实际写入且引用实测样本"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "API地址拒绝明文远端和用户信息"
+		}
+	]
+}

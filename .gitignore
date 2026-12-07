@@ -1,0 +1,28 @@
+# Godot generated resources and project-local tools
+.godot/
+.tools/
+builds/*
+!builds/.gitkeep
+.DS_Store
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+.env*
+*.key
+settings.cfg
+
+# Keep reviewable evidence; exclude runtime settings, corrupt fixtures and saves
+records/*
+!records/.gdignore
+!records/core-test-results.json
+!records/api-test-results.json
+!records/desktop-test-results.json
+!records/visual-test-results.json
+!records/api-protocol-observations.json
+!records/visual_*.png
+!records/desktop_*.png
+!records/export-user/
+records/export-user/*
+!records/export-user/export-smoke-results.json
+!records/export-user/exported-app.png

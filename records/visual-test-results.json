@@ -1,0 +1,66 @@
+{
+	"failures": 0,
+	"results": [
+		{
+			"driver": "metal",
+			"gpu": "Apple M5 (Apple9)",
+			"method": "forward_plus",
+			"passed": true,
+			"test": "Forward+ / 原生Metal"
+		},
+		{
+			"atmosphere_samples": 6,
+			"frames": 713,
+			"mean_fps": 119.006646679781269,
+			"mean_ms": 8.40289200561010219,
+			"msaa": 1,
+			"note": "6秒后台窗口，物理暂停；单独测量GPU视觉层，不代表整个仿真负载",
+			"p95_ms": 8.83099999999999952,
+			"passed": true,
+			"quality": "eco",
+			"scale_3d": 0.75,
+			"test": "天体近景画质 eco",
+			"viewport": "(1440, 900)"
+		},
+		{
+			"atmosphere_samples": 12,
+			"frames": 719,
+			"mean_fps": 120.001855939691353,
+			"mean_ms": 8.33320445062586579,
+			"msaa": 1,
+			"note": "6秒后台窗口，物理暂停；单独测量GPU视觉层，不代表整个仿真负载",
+			"p95_ms": 8.75200000000000067,
+			"passed": true,
+			"quality": "high",
+			"scale_3d": 1.0,
+			"test": "天体近景画质 high",
+			"viewport": "(1440, 900)"
+		},
+		{
+			"atmosphere_samples": 24,
+			"frames": 719,
+			"mean_fps": 119.834411843039973,
+			"mean_ms": 8.34484840055632482,
+			"msaa": 2,
+			"note": "6秒后台窗口，物理暂停；单独测量GPU视觉层，不代表整个仿真负载",
+			"p95_ms": 8.80599999999999916,
+			"passed": true,
+			"quality": "ultra",
+			"scale_3d": 1.0,
+			"test": "天体近景画质 ultra",
+			"viewport": "(1440, 900)"
+		},
+		{
+			"body_count": 5,
+			"frames": 708,
+			"mean_fps": 120.041851879545078,
+			"mode": "orbit",
+			"note": "6秒后台窗口短测，完整物理与轨迹开启，非重负载/长时稳定性测试",
+			"p95_ms": 9.30300000000000082,
+			"passed": true,
+			"render_size": "(1440, 900)",
+			"sim_time": 14.0416666666675773,
+			"test": "超高画质与五天体积分同时运行"
+		}
+	]
+}

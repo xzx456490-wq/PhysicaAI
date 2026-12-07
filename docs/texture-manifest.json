@@ -1,0 +1,127 @@
+{
+  "creator": "Solar System Scope / INOVE",
+  "license": "CC BY 4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "source_page": "https://www.solarsystemscope.com/textures/",
+  "assets": [
+    {
+      "file": "earth_day.jpg",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_earth_daymap.jpg",
+      "sha256": "88ab060b6e7d241cfc590c69f528fab2b3247b738d40124cb590999a6fe44abc",
+      "bytes": 4565076,
+      "dimensions": [
+        8192,
+        4096
+      ]
+    },
+    {
+      "file": "earth_night.jpg",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_earth_nightmap.jpg",
+      "sha256": "9894e83a585a22c1c425e7ca4f987a9ba625bf08ecee45d3c9dcacae3c2ad5f7",
+      "bytes": 3144468,
+      "dimensions": [
+        8192,
+        4096
+      ]
+    },
+    {
+      "file": "earth_clouds.jpg",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_earth_clouds.jpg",
+      "sha256": "c792eca228989d36ebb45d3ea6ff1198be5e21a25d70d2fbcb2124ffd14ba7f5",
+      "bytes": 11619184,
+      "dimensions": [
+        8192,
+        4096
+      ]
+    },
+    {
+      "file": "earth_normal.png",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_earth_normal_map.tif",
+      "sha256": "2f3e317010d190ba536cfd9b74c77401a60aa4fa9fd3779ea6d961ee8809b796",
+      "bytes": 9576802,
+      "dimensions": [
+        8192,
+        4096
+      ]
+    },
+    {
+      "file": "earth_specular.png",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_earth_specular_map.tif",
+      "sha256": "c4d6b85935ea558d740c12eaf6390493d5c0b060dd99805cc3c15db4b26bd54a",
+      "bytes": 1858287,
+      "dimensions": [
+        8192,
+        4096
+      ]
+    },
+    {
+      "file": "mars.jpg",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_mars.jpg",
+      "sha256": "4cc52149924abc6ae507d63032f994e1d42a55cb82c09e002d1a567ff66c23ee",
+      "bytes": 8396951,
+      "dimensions": [
+        8192,
+        4096
+      ]
+    },
+    {
+      "file": "jupiter.jpg",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_jupiter.jpg",
+      "sha256": "0bd844bf20822c4e3e80882b077859833c0dac44c7e4e1e0cd63d1b1b6d43085",
+      "bytes": 3080980,
+      "dimensions": [
+        4096,
+        2048
+      ]
+    },
+    {
+      "file": "saturn.jpg",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_saturn.jpg",
+      "sha256": "0d39a4a490c87c3edabe00a3881a29bb3418364178c79c534fe0986e97e09853",
+      "bytes": 1098204,
+      "dimensions": [
+        4096,
+        2048
+      ]
+    },
+    {
+      "file": "saturn_ring.png",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_saturn_ring_alpha.png",
+      "sha256": "f1f826933c9ff87d64ecf0518d6256b8ed990b003722794f67e96e3d2b876ae4",
+      "bytes": 64790,
+      "dimensions": [
+        8192,
+        500
+      ]
+    },
+    {
+      "file": "sun.jpg",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_sun.jpg",
+      "sha256": "f22b1cfb306ddce72a7e3b628668a0175b745038ce6268557cb2f7f1bdf98b9d",
+      "bytes": 3696361,
+      "dimensions": [
+        4096,
+        2048
+      ]
+    },
+    {
+      "file": "milky_way.jpg",
+      "source": "https://www.solarsystemscope.com/textures/download/8k_stars_milky_way.jpg",
+      "sha256": "1fd005ddd6d53364cc5106e0121b83fd3bca236b1503f6b51f5501d9d51eafaf",
+      "bytes": 1905513,
+      "dimensions": [
+        8192,
+        4096
+      ]
+    }
+  ],
+  "godot_import": {
+    "mipmaps": true,
+    "vram_compression": true,
+    "high_quality": true,
+    "formats": [
+      "BPTC",
+      "ASTC"
+    ]
+  }
+}

@@ -1,0 +1,118 @@
+extends Node
+signal message(text: String)
+signal tool_executed(name: String, result: Dictionary)
+signal finished
+
+const Router = preload("res://scripts/tool_router.gd")
+var router
+var endpoint: String = ""
+var model: String = ""
+var api_key: String = "" # 仅内存，不写配置/存档/报告。
+var busy: bool = false
+var request_node: HTTPRequest
+var messages: Array = []
+var rounds: int = 0
+var call_count: int = 0
+var session_id: int = 0
+var timeout_seconds: float = 45.0
+var request_started_ms: int = 0
+
+func _ready() -> void:
+	request_node = HTTPRequest.new()
+	# HTTPRequest的内置Timer会随Engine.time_scale变化；网络等待用真实时钟。
+	request_node.timeout = 0.0
+	request_node.max_redirects = 0
+	request_node.body_size_limit = 1024 * 1024
+	add_child(request_node)
+	request_node.request_completed.connect(_completed)
+
+func _process(_delta: float) -> void:
+	if busy and request_started_ms > 0 and Time.get_ticks_msec() - request_started_ms >= timeout_seconds * 1000.0:
+		request_node.cancel_request()
+		_end("API 请求超时，请检查服务；超时按真实时间计，不随仿真速度改变。")
+
+static func valid_endpoint(url: String) -> bool:
+	var re = RegEx.new()
+	re.compile("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^\\s?#@]*)?$|^http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]{1,5})?(/[^\\s?#@]*)?$")
+	return re.search(url) != null
+
+func send_prompt(prompt: String) -> void:
+	if busy:
+		return
+	if not valid_endpoint(endpoint) or model.strip_edges().is_empty():
+		message.emit("请先配置完整 chat/completions 地址和模型。仅本机 HTTP 或 HTTPS 可用。")
+		finished.emit()
+		return
+	busy = true
+	rounds = 0
+	call_count = 0
+	session_id += 1
+	messages = [{"role": "system", "content": "你是 Physica AI 原生物理实验室助手。用中文回答。所有操作必须实际调用提供的工具；不得声称未执行的操作已完成，不得虚构测量。解释必须以get_experiment_data返回为依据。天体AU/年/太阳质量，three_body约化单位；刚体和双摆SI；Lorenz无量纲且没有机械能。物体编号从0开始。工具错误需纠正参数或解释，不能忽略。不要声称支持材料破坏、相对论、任意物理或未提供的工具。每轮最多12次工具，最多6轮。当前场景：" + JSON.stringify(router.execute("get_scene_state"))}, {"role": "user", "content": prompt.left(6000)}]
+	_send()
+
+func _send() -> void:
+	rounds += 1
+	if rounds > 6:
+		_end("已达到6轮调用限制；已完成的操作保留，可继续提问。")
+		return
+	var headers = PackedStringArray(["Content-Type: application/json"])
+	if not api_key.is_empty():
+		headers.append("Authorization: Bearer " + api_key)
+	var payload = {"model": model, "messages": messages, "tools": Router.definitions(), "tool_choice": "auto", "stream": false, "temperature": 0.2}
+	request_started_ms = Time.get_ticks_msec()
+	var err: int = request_node.request(endpoint, headers, HTTPClient.METHOD_POST, JSON.stringify(payload))
+	if err != OK:
+		_end("请求未能启动，错误码 %d。" % err)
+
+func _completed(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if not busy:
+		return
+	if result != HTTPRequest.RESULT_SUCCESS or code < 200 or code >= 300:
+		_end("API 请求失败（网络结果 %d / HTTP %d）。检查地址、模型、密钥或服务是否支持 tools。" % [result, code])
+		return
+	var parsed = Router.parse_json(body.get_string_from_utf8())
+	if not parsed is Dictionary or not parsed.get("choices") is Array or parsed.choices.is_empty() or not parsed.choices[0] is Dictionary or not parsed.choices[0].get("message") is Dictionary:
+		_end("API 返回结构无效：缺少 choices[0].message。")
+		return
+	var answer: Dictionary = parsed.choices[0].message
+	var content = answer.get("content", "")
+	if content is String and not content.is_empty():
+		message.emit(scrub(content.left(12000)))
+	var calls = answer.get("tool_calls", [])
+	if not calls is Array:
+		_end("API tool_calls 应为数组。")
+		return
+	if calls.is_empty():
+		_end("" if content is String and not content.is_empty() else "服务返回了空消息。")
+		return
+	if calls.size() + call_count > 12:
+		_end("工具调用超过12次，本批操作未执行。")
+		return
+	# 先验证整批协议，避免畸形消息造成部分调用后失联。
+	var ids: Array = []
+	for call in calls:
+		if not call is Dictionary or not call.get("id") is String or call.id in ids or not call.get("function") is Dictionary or not call.function.get("name") is String or not call.function.get("arguments") is String:
+			_end("API 工具调用协议无效，本批操作未执行。")
+			return
+		ids.append(call.id)
+	messages.append({"role": "assistant", "content": content if content is String else null, "tool_calls": calls})
+	for call in calls:
+		var args = Router.parse_json(call.function.arguments)
+		var outcome: Dictionary = router.execute(call.function.name, args)
+		call_count += 1
+		tool_executed.emit(call.function.name, outcome)
+		messages.append({"role": "tool", "tool_call_id": call.id, "content": JSON.stringify(outcome)})
+	_send()
+
+func scrub(value: String) -> String:
+	return value.replace(api_key, "[已隐藏]") if not api_key.is_empty() else value
+
+func cancel() -> void:
+	request_node.cancel_request()
+	_end("已取消等待；已执行的物理操作保留。")
+
+func _end(reason: String) -> void:
+	busy = false
+	if not reason.is_empty():
+		message.emit(reason)
+	finished.emit()

@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""A real localhost HTTP protocol fixture, not an LLM and never a paid request."""
+import http.server,json,pathlib,subprocess,threading,time,sys
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+observations=[]
+def call(i,name,args):
+ return {'id':str(i),'type':'function','function':{'name':name,'arguments':json.dumps(args)}}
+class Fixture(http.server.BaseHTTPRequestHandler):
+ def log_message(self,*args): pass
+ def do_POST(self):
+  payload=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+  messages=payload.get('messages',[])
+  tool_results=[json.loads(m['content']) for m in messages if m['role']=='tool']
+  observations.append({'case':self.path,'roles':[m['role'] for m in messages],'tool_count':len(tool_results),'declared_tools':len(payload.get('tools',[])),'all_tool_results_ok':all(r.get('ok') for r in tool_results)})
+  answer={'role':'assistant','content':None}
+  code=200
+  if self.path=='/success':
+   if not tool_results:
+    answer['tool_calls']=[call(1,'create_experiment',{'mode':'rigid'}),call(2,'set_gravity',{'value':1.62}),call(3,'spawn_object',{'position':[0,6,0],'velocity':[1,0,0],'mass':2,'radius':0.35})]
+   elif len(tool_results)==3:
+    answer['tool_calls']=[call(4,'get_experiment_data',{})]
+   else:
+    data=tool_results[-1]['data']; answer['content']=f'本地协议测试完成：实测重力实验为{data["mode"]}，保留样本{data["retained_samples"]}。'
+  elif self.path=='/invalid_arguments':
+   if not tool_results: answer['tool_calls']=[call(1,'set_gravity',{'value':'NaN'})]
+   else: answer['content']='参数被实际校验拒绝：'+str(tool_results[-1].get('error'))
+  elif self.path=='/malformed': answer['tool_calls']=[{'id':'x','function':{'name':42,'arguments':'{}'}}]
+  elif self.path=='/duplicate': answer['tool_calls']=[call('same','set_paused',{'paused':True}),call('same','set_paused',{'paused':False})]
+  elif self.path=='/too_many': answer['tool_calls']=[call(i,'get_scene_state',{}) for i in range(13)]
+  elif self.path=='/loop': answer['tool_calls']=[call(len(tool_results),'get_experiment_data',{})]
+  elif self.path=='/http_error': code=401
+  elif self.path=='/slow':
+   time.sleep(0.8); answer['content']='delayed'
+  else: answer['content']='fixture'
+  body=b'{broken' if self.path=='/bad_json' else json.dumps({'choices':[{'message':answer}]}).encode()
+  self.send_response(code);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers()
+  try:self.wfile.write(body)
+  except (BrokenPipeError,ConnectionResetError):pass
+server=http.server.ThreadingHTTPServer(('127.0.0.1',18765),Fixture)
+threading.Thread(target=server.serve_forever,daemon=True).start()
+from dev import find_godot
+engine=find_godot()
+command=[str(engine),'--headless','--path',str(ROOT),'--script','tests/api_tests.gd','--','--data-dir=res://records/api-user']
+run=subprocess.run(command,capture_output=True,text=True,timeout=60)
+server.shutdown()
+(ROOT/'records/api-protocol-observations.json').write_text(json.dumps(observations,ensure_ascii=False,indent=2))
+(ROOT/'records/api-tests.log').write_text(run.stdout+run.stderr)
+print(run.stdout,run.stderr,sep='')
+sys.exit(run.returncode)

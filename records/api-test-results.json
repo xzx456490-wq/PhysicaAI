@@ -1,0 +1,120 @@
+{
+	"failures": 0,
+	"fixture": "本机真实HTTP协议夹具，不是实网大模型",
+	"results": [
+		{
+			"measured": null,
+			"passed": true,
+			"test": "HTTP请求结束 success"
+		},
+		{
+			"measured": {
+				"bodies": 7,
+				"calls": 4,
+				"gravity": 1.62000000000000011,
+				"mode": "rigid",
+				"rounds": 3
+			},
+			"passed": true,
+			"test": "HTTP→工具→真实场景→工具结果→后续回复闭环"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "HTTP请求结束 invalid_arguments"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "拒绝错误响应并保持场景 invalid_arguments"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "HTTP请求结束 malformed"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "拒绝错误响应并保持场景 malformed"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "HTTP请求结束 duplicate"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "拒绝错误响应并保持场景 duplicate"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "HTTP请求结束 too_many"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "拒绝错误响应并保持场景 too_many"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "HTTP请求结束 bad_json"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "拒绝错误响应并保持场景 bad_json"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "HTTP请求结束 http_error"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "拒绝错误响应并保持场景 http_error"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "HTTP请求结束 loop"
+		},
+		{
+			"measured": {
+				"calls": 6,
+				"rounds": 7
+			},
+			"passed": true,
+			"test": "自动工具轮数有限且不修改场景"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "取消请求后迟到响应不执行工具"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "HTTP请求结束 slow"
+		},
+		{
+			"measured": 110,
+			"passed": true,
+			"test": "网络超时不受0.1倍仿真速度影响"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "密钥只在内存且不写聊天/配置/存档"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "切换服务清除旧内存密钥"
+		}
+	]
+}

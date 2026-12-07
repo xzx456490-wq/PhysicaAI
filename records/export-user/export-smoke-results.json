@@ -1,0 +1,18 @@
+{
+	"driver": "metal",
+	"gpu": "Apple M5 (Apple9)",
+	"independent_native_executable": "/Users/xxz/School/AI/Classwork/PhysicaAI/builds/Physica AI.app/Contents/MacOS/Physica AI",
+	"load": {
+		"ok": true,
+		"path": "/Users/xxz/School/AI/Classwork/PhysicaAI/records/export-user/export-smoke-state.json"
+	},
+	"packed_project": true,
+	"passed": true,
+	"renderer": "forward_plus",
+	"save": {
+		"error_code": 0,
+		"ok": true,
+		"path": "/Users/xxz/School/AI/Classwork/PhysicaAI/records/export-user/export-smoke-state.json"
+	},
+	"state_time": 2.00000000000003242
+}

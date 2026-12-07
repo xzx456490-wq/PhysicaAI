@@ -1,0 +1,418 @@
+extends Control
+## 沉浸式原生桌面：整个界面只有底部聊天框，三维视口铺满窗口。
+const Simulation = preload("res://scripts/simulation.gd")
+const Lab = preload("res://scripts/lab.gd")
+const Router = preload("res://scripts/tool_router.gd")
+const Storage = preload("res://scripts/storage.gd")
+const AIClient = preload("res://scripts/ai_client.gd")
+const Chart = preload("res://scripts/chart.gd")
+const TITLES = {"orbit": "行星轨道", "three_body": "八字三体", "rigid": "刚体碰撞", "lorenz": "洛伦兹吸引子", "double_pendulum": "双摆"}
+var sim = Simulation.new()
+var lab
+var router
+var ai
+var viewport3d: SubViewport
+var viewport_box: SubViewportContainer
+var chat_panel: PanelContainer
+var transcript: RichTextLabel
+var prompt_box: LineEdit
+var chart_viewport: SubViewport
+var chart
+var data_directory: String = "user://"
+var selected_id: int = -1
+var sample_clock: float = 0.0
+var ready_done: bool = false
+var awaiting_key: bool = false
+var chat_pinned: bool = false
+var last_message_ms: int = 0
+var last_status: String = ""
+var chart_embedded: bool = false
+var saved_endpoint: String = ""
+var saved_model: String = ""
+
+func _ready() -> void:
+	router = Router.new(self)
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--data-dir="):
+			data_directory = arg.trim_prefix("--data-dir=")
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(data_directory.path_join("experiments")))
+	ai = AIClient.new()
+	ai.router = router
+	add_child(ai)
+	build_ui()
+	ai.message.connect(func(text): log_message("Physica", text))
+	ai.tool_executed.connect(func(n, result): log_message("已执行" if result.get("ok", false) else "校验拒绝", n + " · " + summarize(result)))
+	ai.finished.connect(func(): prompt_box.placeholder_text = default_placeholder())
+	load_settings()
+	create_experiment("orbit")
+	ready_done = true
+	if "--desktop-smoke" in OS.get_cmdline_user_args():
+		var test = load("res://tests/desktop_smoke.gd").new()
+		test.app = self
+		add_child(test)
+	if "--visual-test" in OS.get_cmdline_user_args():
+		var test = load("res://tests/visual_test.gd").new()
+		test.app = self
+		add_child(test)
+	if "--export-smoke" in OS.get_cmdline_user_args():
+		var test = load("res://tests/export_smoke.gd").new()
+		test.app = self
+		add_child(test)
+
+func default_placeholder() -> String:
+	return "与 Physica 对话…   /帮助   ·   Enter 发送" if not awaiting_key else "输入密钥后回车 · 仅保存在内存 · Esc 取消"
+
+func build_ui() -> void:
+	var font = SystemFont.new()
+	font.font_names = PackedStringArray(["PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Arial"])
+	var t = Theme.new()
+	t.default_font = font
+	t.default_font_size = 15
+	t.set_color("font_color", "LineEdit", Color("e2edf2"))
+	t.set_color("font_placeholder_color", "LineEdit", Color("7c93a6"))
+	t.set_color("font_color", "RichTextLabel", Color("c9dce5"))
+	var transparent = StyleBoxEmpty.new()
+	t.set_stylebox("normal", "LineEdit", transparent)
+	t.set_stylebox("focus", "LineEdit", transparent)
+	t.set_stylebox("normal", "RichTextLabel", transparent)
+	theme = t
+	viewport_box = SubViewportContainer.new()
+	viewport_box.stretch = true
+	viewport_box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	viewport_box.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(viewport_box)
+	viewport3d = SubViewport.new()
+	viewport3d.size = Vector2i(1440, 900)
+	viewport3d.own_world_3d = true
+	viewport3d.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	viewport3d.msaa_3d = Viewport.MSAA_2X
+	viewport_box.add_child(viewport3d)
+	lab = Lab.new()
+	lab.sim = sim
+	viewport3d.add_child(lab)
+	viewport_box.gui_input.connect(func(event):
+		if event is InputEventMouseButton and event.pressed:
+			prompt_box.release_focus()
+		lab.handle_input(event))
+	lab.selected.connect(func(id): selected_id = id)
+	lab.moved.connect(func(id, p): run_tool("modify_property", {"id": id, "property": "position", "value": p}, false))
+	# 唯一屏幕控件：底部聊天框。消息与图表均作为此框内的回复。
+	var anchor = MarginContainer.new()
+	anchor.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	anchor.add_theme_constant_override("margin_left", 24)
+	anchor.add_theme_constant_override("margin_right", 24)
+	anchor.add_theme_constant_override("margin_bottom", 28)
+	anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(anchor)
+	var center = CenterContainer.new()
+	center.size_flags_vertical = Control.SIZE_SHRINK_END
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	anchor.add_child(center)
+	chat_panel = PanelContainer.new()
+	var box = StyleBoxFlat.new()
+	box.bg_color = Color(0.025, 0.045, 0.075, 0.9)
+	box.border_color = Color(0.30, 0.57, 0.63, 0.48)
+	box.set_border_width_all(1)
+	box.set_corner_radius_all(15)
+	box.content_margin_left = 22
+	box.content_margin_right = 22
+	box.content_margin_top = 10
+	box.content_margin_bottom = 10
+	box.shadow_color = Color(0, 0, 0, 0.28)
+	box.shadow_size = 18
+	chat_panel.add_theme_stylebox_override("panel", box)
+	center.add_child(chat_panel)
+	var column = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 8)
+	chat_panel.add_child(column)
+	transcript = RichTextLabel.new()
+	transcript.bbcode_enabled = false
+	transcript.scroll_following = true
+	transcript.custom_minimum_size.y = 168
+	transcript.visible = false
+	column.add_child(transcript)
+	prompt_box = LineEdit.new()
+	prompt_box.placeholder_text = default_placeholder()
+	prompt_box.custom_minimum_size.y = 38
+	prompt_box.max_length = 6000
+	prompt_box.text_submitted.connect(submit_chat)
+	prompt_box.focus_entered.connect(func(): if transcript.get_total_character_count() > 0: transcript.show())
+	column.add_child(prompt_box)
+	resized.connect(resize_chat)
+	resize_chat()
+	# 实时图表仅作为聊天回复内的图像，不创建额外屏幕面板。
+	chart_viewport = SubViewport.new()
+	chart_viewport.size = Vector2i(720, 150)
+	chart_viewport.disable_3d = true
+	chart_viewport.transparent_bg = true
+	chart_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(chart_viewport)
+	chart = Chart.new()
+	chart.sim = sim
+	chart.theme = theme
+	chart.size = Vector2(720, 150)
+	chart_viewport.add_child(chart)
+
+func resize_chat() -> void:
+	chat_panel.custom_minimum_size.x = minf(860.0, maxf(320.0, size.x - 48.0))
+	if transcript != null:
+		transcript.custom_minimum_size.y = minf(185, size.y * 0.24)
+
+func create_experiment(which: String) -> void:
+	sim.reset(which)
+	lab.setup()
+	lab.capture_rigids()
+	sim.initial_energy = sim.energy()
+	sim.rebaseline()
+	lab.freeze_rigids(sim.paused)
+	selected_id = -1
+	sample_clock = 0.0
+	chart.queue_redraw()
+
+func run_tool(n: String, args: Dictionary, announce: bool = true) -> Dictionary:
+	var result: Dictionary = router.execute(n, args)
+	if announce:
+		show_result(n, result)
+	return result
+
+func show_result(n: String, result: Dictionary) -> void:
+	last_status = ("已执行 " if result.get("ok", false) else "已拒绝 ") + n
+	log_message("Physica", last_status + "\n" + summarize(result))
+
+func summarize(result: Dictionary) -> String:
+	if not result.get("ok", false):
+		return str(result.get("error", "操作失败"))
+	if result.has("data"):
+		var d: Dictionary = result.data
+		return "实验：%s · t=%.3f\n%s\n能量：%s · 最大速度：%s · 距离/分离：%s\n已采集 %d 条，保留 %d 条。" % [TITLES.get(d.mode, d.mode), d.time, d.units, "不适用" if d.energy == null else Chart.short_number(d.energy), Chart.short_number(d.max_speed), Chart.short_number(d.distance), d.total_samples, d.retained_samples]
+	return JSON.stringify(result, "  ").left(5000)
+
+func submit_chat(raw: String) -> void:
+	var text: String = raw.strip_edges()
+	prompt_box.text = ""
+	if text.is_empty():
+		return
+	if awaiting_key:
+		ai.api_key = text
+		awaiting_key = false
+		prompt_box.secret = false
+		prompt_box.placeholder_text = default_placeholder()
+		log_message("Physica", "密钥已存入本次运行内存，不写入配置、聊天记录、存档或报告。")
+		return
+	log_message("你", "/密钥" if text.begins_with("/密钥") else text)
+	if text.begins_with("/"):
+		local_command(text)
+	elif ai.busy:
+		log_message("Physica", "模型仍在处理，可输入 /取消；已执行的工具操作会保留。")
+	elif ai.endpoint.is_empty() or ai.model.is_empty():
+		log_message("Physica", "当前离线，尚未连接大模型。输入 /帮助 查看离线命令；例如 /实验 双摆。连接方式：/连接 完整接口地址 模型ID，然后 /密钥。")
+	else:
+		prompt_box.placeholder_text = "模型正在思考 / 调用实际实验工具…   /取消"
+		ai.send_prompt(text)
+
+func local_command(text: String) -> void:
+	var parts: PackedStringArray = text.split(" ", false)
+	var command: String = parts[0]
+	if ai.busy and not command in ["/取消", "/帮助", "/数据"]:
+		log_message("Physica", "请先 /取消 当前模型请求，再执行其他本地操作。")
+		return
+	match command:
+		"/帮助":
+			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /总览\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入。所有控件只在底部此聊天框内。")
+		"/实验":
+			var names = {"轨道": "orbit", "三体": "three_body", "刚体": "rigid", "洛伦兹": "lorenz", "双摆": "double_pendulum"}
+			if parts.size() == 2:
+				run_tool("create_experiment", {"mode": names.get(parts[1], parts[1])})
+			else:
+				log_message("Physica", "用法：/实验 轨道|三体|刚体|洛伦兹|双摆")
+		"/暂停", "/继续": run_tool("set_paused", {"paused": command == "/暂停"})
+		"/重置": run_tool("create_experiment", {"mode": sim.mode})
+		"/速度", "/重力":
+			if parts.size() != 2 or not parts[1].is_valid_float():
+				log_message("Physica", "需要一个有限数值参数。")
+			else:
+				run_tool("set_time_scale" if command == "/速度" else "set_gravity", {"scale" if command == "/速度" else "value": parts[1].to_float()})
+		"/参数":
+			if parts.size() == 3 and parts[2].is_valid_float():
+				run_tool("configure_system", {"property": parts[1], "value": parts[2].to_float()})
+			else:
+				log_message("Physica", "用法：/参数 sigma|rho|beta|g_constant 数值")
+		"/添加": add_test_body()
+		"/数据": show_result("get_experiment_data", router.execute("get_experiment_data"))
+		"/图表":
+			var metric: String = parts[1] if parts.size() > 1 else "能量"
+			show_live_chart({"能量": "energy", "速度": "speed", "距离": "distance"}.get(metric, "energy"))
+		"/画质":
+			if parts.size() == 2:
+				run_tool("set_quality", {"level": {"节能": "eco", "高": "high", "超高": "ultra"}.get(parts[1], parts[1])})
+			else:
+				log_message("Physica", "用法：/画质 节能|高|超高")
+		"/聚焦":
+			if parts.size() == 2:
+				var id: int = parts[1].to_int() if parts[1].is_valid_int() else -1
+				for i in sim.bodies.size():
+					if sim.bodies[i].name == parts[1]: id = i
+				run_tool("focus_object", {"id": id})
+			else: log_message("Physica", "用法：/聚焦 地球|太阳|火星|木星|土星 或物体编号")
+		"/总览": lab.overview()
+		"/对照":
+			if parts.size() == 3 and parts[1].is_valid_float() and parts[2].is_valid_float():
+				show_result("compare_experiments", router.execute("compare_experiments", {"duration": parts[1].to_float(), "perturbation": parts[2].to_float()}))
+			else:
+				log_message("Physica", "用法：/对照 时长(0.01–10) 扰动(1e-8–0.01)")
+		"/保存", "/载入":
+			var name_part: String = parts[1] if parts.size() > 1 else "experiment"
+			if not valid_save_name(name_part):
+				log_message("Physica", "名称仅支持汉字、字母、数字、下划线和短横线，最长48字。")
+				return
+			var path: String = data_directory.path_join("experiments").path_join(name_part + ".json")
+			var result: Dictionary = save_experiment(path) if command == "/保存" else load_experiment(path)
+			log_message("Physica", ("已保存 " if command == "/保存" else "已载入 ") + path if result.ok else "操作失败：" + str(result.get("error", result.get("error_code", ""))))
+		"/存档":
+			var files = DirAccess.get_files_at(data_directory.path_join("experiments"))
+			log_message("Physica", "当前存档：\n" + "\n".join(files) if not files.is_empty() else "尚无存档。使用 /保存 名称。")
+		"/报告": show_result("generate_report", router.execute("generate_report"))
+		"/许可": log_message("Physica", FileAccess.get_file_as_string("res://assets/CREDITS.txt") + "\n" + Engine.get_license_text())
+		"/连接":
+			if parts.size() == 3 and AIClient.valid_endpoint(parts[1]):
+				# 切换目标地址时清除旧密钥，避免将其发送到新的主机。
+				if ai.endpoint != parts[1]:
+					ai.api_key = ""
+				ai.endpoint = parts[1]
+				ai.model = parts[2]
+				save_settings()
+				log_message("Physica", "连接设置已应用（尚未发起请求）。本地模型可不填密钥；云服务输入 /密钥。")
+			else:
+				log_message("Physica", "用法：/连接 https://服务/v1/chat/completions 模型ID；本机服务可用 http://127.0.0.1:端口/路径。不在URL内放密钥。")
+		"/密钥":
+			awaiting_key = true
+			prompt_box.secret = true
+			prompt_box.placeholder_text = default_placeholder()
+			prompt_box.grab_focus()
+			log_message("Physica", "在下方输入框输入密钥后回车，不会回显或保存。Esc取消。")
+		"/清除密钥":
+			ai.api_key = ""
+			log_message("Physica", "内存密钥已清除。")
+		"/取消":
+			if ai.busy: ai.cancel()
+		"/工具":
+			var parsed = Router.parse_json(text.trim_prefix("/工具").strip_edges())
+			if parsed is Dictionary and parsed.get("name") is String and parsed.has("arguments"):
+				show_result(parsed.name, router.execute(parsed.name, parsed.arguments))
+			else:
+				log_message("Physica", "需要含 name 和 arguments 的JSON对象。")
+		_: log_message("Physica", "未知本地命令。输入 /帮助；已连接模型时，普通自然语言会发送给模型。")
+
+static func valid_save_name(text: String) -> bool:
+	var regex = RegEx.new()
+	regex.compile("^[A-Za-z0-9_\\-\\x{4e00}-\\x{9fff}]{1,48}$")
+	return regex.search(text) != null
+
+func add_test_body() -> void:
+	var args: Dictionary
+	if sim.mode == "rigid":
+		args = {"position": [0.0, 6.0 + lab.rigids.size() * 0.25, 1.0], "velocity": [0.5, 0.0, 0.0], "mass": 1.0, "radius": 0.3}
+	else:
+		var r: float = 2.0 + sim.bodies.size() * 0.12
+		args = {"position": [r, 0.0, 0.0], "velocity": [0.0, 0.0, sqrt(sim.g_constant / r)], "mass": 1e-6, "radius": 0.05}
+	run_tool("spawn_object", args)
+
+func show_live_chart(metric: String) -> void:
+	chart.metric = {"energy": "signal", "speed": "speed", "distance": "distance"}.get(metric, "signal")
+	log_message("Physica", "实时图表 · " + ("Lorenz x(t)" if sim.mode == "lorenz" and chart.metric == "signal" else metric) + "\n" + sim.units())
+	chart_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	chart.queue_redraw()
+	transcript.add_image(chart_viewport.get_texture(), int(minf(720, chat_panel.size.x - 70)), 150)
+	transcript.add_text("\n\n")
+	chart_embedded = true
+
+func _physics_process(dt: float) -> void:
+	if not ready_done or sim.paused:
+		return
+	sim.step(dt)
+	lab.capture_rigids()
+	lab.update_visuals()
+	lab.record_trails()
+	sample_clock += dt
+	if sample_clock >= 0.1:
+		sample_clock = fmod(sample_clock, 0.1)
+		sim.sample()
+		if chart_embedded: chart.queue_redraw()
+	if not is_finite(sim.energy()) or sim.separation() > 1e7:
+		sim.paused = true
+		lab.freeze_rigids(true)
+		log_message("Physica", "数值超出稳定范围，仿真已停止；请重置或调整参数。")
+
+func _process(_dt: float) -> void:
+	if ready_done and transcript.visible and not chat_pinned and not prompt_box.has_focus() and Time.get_ticks_msec() - last_message_ms > 12000:
+		transcript.hide()
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo:
+		return
+	if event.keycode == KEY_ESCAPE:
+		if awaiting_key:
+			awaiting_key = false
+			prompt_box.text = ""
+			prompt_box.secret = false
+			prompt_box.placeholder_text = default_placeholder()
+		prompt_box.release_focus()
+		transcript.hide()
+		chat_pinned = false
+		return
+	if prompt_box.has_focus():
+		return
+	match event.keycode:
+		KEY_ENTER: prompt_box.grab_focus()
+		KEY_TAB:
+			chat_pinned = not chat_pinned
+			transcript.visible = chat_pinned
+		KEY_SPACE: run_tool("set_paused", {"paused": not sim.paused}, false)
+		KEY_R: run_tool("create_experiment", {"mode": sim.mode}, false)
+		KEY_F11:
+			var current: int = DisplayServer.window_get_mode()
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if current == DisplayServer.WINDOW_MODE_FULLSCREEN else DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+func log_message(who: String, text: String) -> void:
+	if transcript.get_total_character_count() > 40000:
+		transcript.clear()
+		chart_embedded = false
+	transcript.add_text(who + "  ·  " + ai.scrub(text) + "\n\n")
+	transcript.show()
+	last_message_ms = Time.get_ticks_msec()
+
+func save_settings() -> void:
+	var cfg = ConfigFile.new()
+	cfg.set_value("api", "endpoint", ai.endpoint)
+	cfg.set_value("api", "model", ai.model)
+	cfg.save(data_directory.path_join("settings.cfg"))
+
+func load_settings() -> void:
+	var cfg = ConfigFile.new()
+	if cfg.load(data_directory.path_join("settings.cfg")) == OK:
+		ai.endpoint = cfg.get_value("api", "endpoint", "")
+		ai.model = cfg.get_value("api", "model", "")
+
+func save_experiment(path: String) -> Dictionary:
+	lab.capture_rigids()
+	var err = Storage.write_json(path, sim.snapshot())
+	return {"ok": err == OK, "path": path, "error_code": err}
+
+func load_experiment(path: String) -> Dictionary:
+	if ai.busy:
+		return Router.fail("模型请求期间请先取消，再载入存档")
+	var result = Storage.read_experiment(path)
+	if not result.ok: return result
+	create_experiment(result.data.mode)
+	sim.restore(result.data)
+	Engine.time_scale = sim.time_scale
+	if sim.mode == "rigid": lab.restore_rigids(sim.rigid_state.duplicate(true))
+	else: lab.rebuild_visuals()
+	lab.freeze_rigids(sim.paused)
+	sample_clock = 0.0
+	chart.queue_redraw()
+	return {"ok": true, "path": path}
+
+func write_report() -> Dictionary:
+	lab.capture_rigids()
+	return Storage.report(sim, data_directory.path_join("reports"), router.audit)

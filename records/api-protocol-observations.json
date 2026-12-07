@@ -1,0 +1,224 @@
+[
+  {
+    "case": "/success",
+    "roles": [
+      "system",
+      "user"
+    ],
+    "tool_count": 0,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/success",
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+      "tool"
+    ],
+    "tool_count": 3,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/success",
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "tool_count": 4,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/invalid_arguments",
+    "roles": [
+      "system",
+      "user"
+    ],
+    "tool_count": 0,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/invalid_arguments",
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "tool"
+    ],
+    "tool_count": 1,
+    "declared_tools": 14,
+    "all_tool_results_ok": false
+  },
+  {
+    "case": "/malformed",
+    "roles": [
+      "system",
+      "user"
+    ],
+    "tool_count": 0,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/duplicate",
+    "roles": [
+      "system",
+      "user"
+    ],
+    "tool_count": 0,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/too_many",
+    "roles": [
+      "system",
+      "user"
+    ],
+    "tool_count": 0,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/bad_json",
+    "roles": [
+      "system",
+      "user"
+    ],
+    "tool_count": 0,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/http_error",
+    "roles": [
+      "system",
+      "user"
+    ],
+    "tool_count": 0,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/loop",
+    "roles": [
+      "system",
+      "user"
+    ],
+    "tool_count": 0,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/loop",
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "tool"
+    ],
+    "tool_count": 1,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/loop",
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "tool_count": 2,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/loop",
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "tool_count": 3,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/loop",
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "tool_count": 4,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/loop",
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "tool_count": 5,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/slow",
+    "roles": [
+      "system",
+      "user"
+    ],
+    "tool_count": 0,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  },
+  {
+    "case": "/slow",
+    "roles": [
+      "system",
+      "user"
+    ],
+    "tool_count": 0,
+    "declared_tools": 14,
+    "all_tool_results_ok": true
+  }
+]

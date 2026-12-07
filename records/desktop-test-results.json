@@ -1,0 +1,193 @@
+{
+	"engine": "4.5.2-stable (official)",
+	"failures": 0,
+	"renderer": "Apple M5 (Apple9)",
+	"results": [
+		{
+			"measured": null,
+			"passed": true,
+			"test": "初始屏幕仅底部聊天输入框"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "通过唯一聊天框切换 orbit"
+		},
+		{
+			"measured": {
+				"samples": 12,
+				"time": 1.30000000000001648
+			},
+			"passed": true,
+			"test": "实验推进并采集样本 orbit"
+		},
+		{
+			"measured": {
+				"height": 900,
+				"width": 1440
+			},
+			"passed": true,
+			"test": "原生窗口截图 desktop_orbit"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "通过唯一聊天框切换 three_body"
+		},
+		{
+			"measured": {
+				"samples": 13,
+				"time": 1.30833333333335
+			},
+			"passed": true,
+			"test": "实验推进并采集样本 three_body"
+		},
+		{
+			"measured": {
+				"height": 900,
+				"width": 1440
+			},
+			"passed": true,
+			"test": "原生窗口截图 desktop_three_body"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "通过唯一聊天框切换 rigid"
+		},
+		{
+			"measured": {
+				"samples": 13,
+				"time": 1.30833333333335
+			},
+			"passed": true,
+			"test": "实验推进并采集样本 rigid"
+		},
+		{
+			"measured": {
+				"height": 900,
+				"width": 1440
+			},
+			"passed": true,
+			"test": "原生窗口截图 desktop_rigid"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "通过唯一聊天框切换 lorenz"
+		},
+		{
+			"measured": {
+				"samples": 240,
+				"time": 24.0000000000071623
+			},
+			"passed": true,
+			"test": "实验推进并采集样本 lorenz"
+		},
+		{
+			"measured": {
+				"height": 900,
+				"width": 1440
+			},
+			"passed": true,
+			"test": "原生窗口截图 desktop_lorenz"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "通过唯一聊天框切换 double_pendulum"
+		},
+		{
+			"measured": {
+				"samples": 13,
+				"time": 1.30833333333335
+			},
+			"passed": true,
+			"test": "实验推进并采集样本 double_pendulum"
+		},
+		{
+			"measured": {
+				"height": 900,
+				"width": 1440
+			},
+			"passed": true,
+			"test": "原生窗口截图 desktop_double_pendulum"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "聊天暂停命令实际暂停"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "视口滚轮真实缩放相机"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "视口右键真实旋转相机"
+		},
+		{
+			"measured": 1,
+			"passed": true,
+			"test": "三维点击实际选中天体"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "暂停拖动实际修改位置"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "聊天工具命令实际修改质量"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "聊天存档往返"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "聊天工具改变实际重力/物体"
+		},
+		{
+			"measured": {
+				"frames": 457,
+				"mean_ms": 8.49275273522975738,
+				"note": "4秒后台窗口样本；不代表重负载或电池测试",
+				"p95_ms": 10.9589999999999996
+			},
+			"passed": true,
+			"test": "M5沉浸式Lorenz渲染短测"
+		},
+		{
+			"measured": {
+				"height": 900,
+				"width": 1440
+			},
+			"passed": true,
+			"test": "原生窗口截图 desktop_chat_chart"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "实时图表只显示在聊天回复内"
+		},
+		{
+			"measured": {
+				"height": 718,
+				"width": 1150
+			},
+			"passed": true,
+			"test": "原生窗口截图 desktop_minimum"
+		},
+		{
+			"measured": null,
+			"passed": true,
+			"test": "最小窗口三维视口仍铺满且只有聊天框"
+		}
+	]
+}

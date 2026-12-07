@@ -1,0 +1,25 @@
+{
+  "version": "4.5.2",
+  "assets": [
+    {
+      "name": "Godot_v4.5.2-stable_export_templates.tpz",
+      "url": "https://github.com/godotengine/godot-builds/releases/download/4.5.2-stable/Godot_v4.5.2-stable_export_templates.tpz",
+      "sha256": "ea50e5183f057d42b22120d0d0340205b98f51f8ff13c33c70fd4ac9077d2019"
+    },
+    {
+      "name": "Godot_v4.5.2-stable_linux.arm64.zip",
+      "url": "https://github.com/godotengine/godot-builds/releases/download/4.5.2-stable/Godot_v4.5.2-stable_linux.arm64.zip",
+      "sha256": "97ad6d1b74020bd591520e4f8810c6a07451af75eefa0932f57daeb805124618"
+    },
+    {
+      "name": "Godot_v4.5.2-stable_linux.x86_64.zip",
+      "url": "https://github.com/godotengine/godot-builds/releases/download/4.5.2-stable/Godot_v4.5.2-stable_linux.x86_64.zip",
+      "sha256": "87f6e6be292929e363d15ed9052f277b2ba4e95ed994e1e099048097be2dfd03"
+    },
+    {
+      "name": "Godot_v4.5.2-stable_macos.universal.zip",
+      "url": "https://github.com/godotengine/godot-builds/releases/download/4.5.2-stable/Godot_v4.5.2-stable_macos.universal.zip",
+      "sha256": "2a3f35cf5813b0d26e3f4c15dabc5e7c58407fceec7bae5291740772f72d141a"
+    }
+  ]
+}
