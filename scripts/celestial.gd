@@ -102,7 +102,7 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 		else:
 			planet.shader = SandboxSurface
 			var profile: int = {"金星":1, "天王星":2, "海王星":3, "月球":4}.get(surface_name, 4 if kind == "moon" else 0)
-			planet.set_shader_parameter("surface_type", profile)
+			planet.set_shader_parameter("surface_type", 6 if kind == "asteroid" else profile)
 			planet.set_shader_parameter("seed", 0.01 * float(absi(name.hash()) % 551))
 		if surface_name == "地球":
 			planet.set_shader_parameter("earth", true)

@@ -18,6 +18,7 @@ const ImpactShader = preload("res://shaders/sandbox_impact.gdshader")
 var impact_effects: Array = []
 var last_impact_id := 0
 var impact_clock := 0
+var previous_render_time := -1.0
 var render_keys: Array = [] # stable identity for tracking, not current array index
 var rigids: Array = []
 var paths: Array = []
@@ -237,7 +238,9 @@ func near_earth(animate: bool = true, dusk: bool = false) -> bool:
 		orbital_closeup = true
 		solar_closeup = false
 		overview_composed = false
-		azimuth = 1.42 if dusk else 1.04 # offset from current sun-facing longitude
+		# Pick the light-facing longitude once; follow the body center without
+		# rolling the camera as its orbit changes (including in a multi-sun scene).
+		azimuth = sun_heading(id) + (1.42 if dusk else 1.04)
 		elevation = 0.20
 		update_camera()
 		return true
@@ -654,6 +657,12 @@ func _sync_body_nodes() -> void:
 		paths.append(old_paths.get(key, []))
 	focus_id = keys.find(follow)
 	selected_id = keys.find(selected_key)
+	# A surviving UID may change its material class (a planet becoming a shard).
+	# Retain that object's camera and selection across this intentional mesh replacement.
+	for i in keys.size():
+		var uid: String = keys[i].get_slice(":", 0)
+		if focus_id < 0 and not follow.is_empty() and uid == follow.get_slice(":", 0): focus_id=i
+		if selected_id < 0 and not selected_key.is_empty() and uid == selected_key.get_slice(":", 0): selected_id=i
 	if focus_id < 0 and not follow.is_empty():
 		orbital_closeup = false
 		solar_closeup = false
@@ -730,8 +739,20 @@ func update_visuals() -> void:
 	grid_node.position.y = 0.065 if sim.mode == "rigid" else 0.0
 	if sim.mode in ["orbit", "three_body"]:
 		_sync_body_nodes()
+		var remove_teleport := false
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
-			bodies_visual[i].position = Simulation.vector(sim.bodies[i].p) * 5.0
+			var new_position := Simulation.vector(sim.bodies[i].p) * 5.0
+			if sim.time == previous_render_time and not paths[i].is_empty() and bodies_visual[i].position != new_position:
+				# An edit teleported this body without elapsed physical time.
+				# Do not join its old trail to the new initial conditions.
+				paths[i].clear()
+				remove_teleport = true
+			bodies_visual[i].position = new_position
+		previous_render_time = sim.time
+		if remove_teleport:
+			var colors: Array = []
+			for i in paths.size(): colors.append(trail_color(i))
+			trail_node.mesh = ribbon_mesh(paths, colors)
 		if sim.mode == "orbit":
 			sun_light.visible = is_instance_valid(celestial.primary_star)
 			if sun_light.visible: sun_light.position = celestial.primary_star.position
@@ -845,7 +866,6 @@ func update_camera() -> void:
 	var gallery := 1.0 if overview_composed and sim != null and sim.mode == "orbit" else 0.0
 	var framing := Vector3.ZERO # yaw, pitch and roll relative to the body-centred view
 	if orbital_closeup and focus_id >= 0 and focus_id < bodies_visual.size():
-		bearing += sun_heading(focus_id)
 		var limb_angle := asin(clampf(focus_radius / maxf(distance, 0.001), 0.0, 0.999))
 		framing = Vector3(limb_angle * -0.26, limb_angle * 0.62, limb_angle * 0.16)
 	elif solar_closeup:

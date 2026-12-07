@@ -2,7 +2,7 @@
 // Object-space sampling avoids UV seams and polar stretching.
 shader_type spatial;
 render_mode unshaded;
-uniform int surface_type = 0; // 0 rocky, 1 Venus, 2 Uranus, 3 Neptune, 4 Moon, 5 generic gas
+uniform int surface_type = 0; // 0 rocky, 1 Venus, 2 Uranus, 3 Neptune, 4 Moon, 5 generic gas, 6 irregular fragment
 uniform float seed = 0.0;
 uniform vec3 sun_direction = vec3(1.0, 0.0, 0.0);
 uniform float visual_time = 0.0;
@@ -35,13 +35,22 @@ vec2 craters(vec3 p, float freq) {
 	}}}
 	return vec2(basin,rim);
 }
-void vertex(){surface_point=NORMAL; normal_world=MODEL_NORMAL_MATRIX*NORMAL;}
+void vertex(){
+	surface_point=NORMAL; normal_world=MODEL_NORMAL_MATRIX*NORMAL;
+	if(surface_type==6){
+		vec3 d=normalize(NORMAL);
+		// The integrator owns each independent fragment. This asymmetric shape only
+		// illustrates the unresolved remnant, not an inferred surface or collision hull.
+		float lobe=0.77+0.18*field(d*3.1+seed)+0.05*field(d*7.3+seed);
+		VERTEX*=vec3(1.0,0.82,0.91)*lobe;
+	}
+}
 void fragment() {
 	vec3 n=normalize(surface_point); float a=0.009*visual_time+seed;
 	vec3 p=vec3(cos(a)*n.x-sin(a)*n.z,n.y,sin(a)*n.x+cos(a)*n.z);
 	float fine=fbm(p*13.8+seed); float broad=fbm(p*3.7+seed);
 	vec3 col;
-	if(surface_type==0 || surface_type==4) {
+	if(surface_type==0 || surface_type==4 || surface_type==6) {
 		vec2 c=craters(p,7.0)+0.45*craters(p,18.0);
 		float maria=smoothstep(0.41,0.6,fbm(p*2.6+vec3(1.7,2.4,0.5)));
 		vec3 low=surface_type==4?vec3(0.13,0.15,0.16):vec3(0.13,0.095,0.077);
