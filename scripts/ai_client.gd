@@ -11,6 +11,10 @@ var api_key: String = "" # 仅内存，不写配置/存档/报告。
 var busy: bool = false
 var request_node: HTTPRequest
 var messages: Array = []
+# Count response batches, not individual calls: the model gets one chance to
+# correct a rejected solar preview without spending the generic six rounds.
+var failed_preview_rounds: int = 0
+var last_preview_error: String = ""
 var rounds: int = 0
 var call_count: int = 0
 var session_id: int = 0
@@ -46,14 +50,16 @@ func send_prompt(prompt: String) -> void:
 	busy = true
 	rounds = 0
 	call_count = 0
+	failed_preview_rounds = 0
+	last_preview_error = ""
 	session_id += 1
-	messages = [{"role": "system", "content": "你是 Physica AI 原生物理实验室助手。用中文回答。所有操作必须实际调用提供的工具；不得声称未执行的操作已完成，不得虚构测量。解释必须以get_experiment_data返回为依据。天体AU/年/太阳质量，three_body约化单位；刚体和双摆SI；Lorenz无量纲且没有机械能。物体编号从0开始。工具错误需纠正参数或解释，不能忽略。不要声称支持材料破坏、相对论、任意物理或未提供的工具。每轮最多12次工具，最多6轮。当前场景：" + JSON.stringify(router.execute("get_scene_state"))}, {"role": "user", "content": prompt.left(6000)}]
+	messages = [{"role": "system", "content": "你是 Physica AI 原生物理实验室助手。用中文回答。所有操作必须实际调用提供的工具；不得声称未执行的操作已完成，不得虚构测量。解释必须以get_experiment_data返回为依据。天体AU/年/太阳质量，three_body约化单位；刚体和双摆SI；Lorenz无量纲且没有机械能。物体编号从0开始，删除后会变，太阳系优先用list_objects获取稳定uid或按确切名称定位。新增天体要调用spawn_object，不是假装选择预设；恒星和黑洞同样参与积分。体积缩小10倍指modify_property的volume_factor=0.1，不是半径乘0.1。尺寸变化默认维持密度并改变质量；只有用户明确要求质量不变才传mass_policy=constant_mass。问后续轨道或碰撞时用preview_orbits。从当前时刻向前的duration_days单位为天，范围0.001–365.25；场景t的单位是年，不能直接当时长，1年=365.25天。若用户要求超过1年，说明无法一次预演；不得未经同意选取更短时长替代，亦不得用已过去的t作为预测时间。若预演参数被拒，可纠正明确的单位或参数错误一次，不要重复无效请求。成功后标明calculated_days与complete，区分测量和预演。用工具返回的before/after和实测解释，区分质量/体积/显示尺寸；明确有限时段的模拟不能证明长期绝对稳定，黑洞仅牛顿引力与近似捕获，不含完整相对论。工具错误需纠正参数或解释，不能忽略。不要声称支持材料破坏、相对论、任意物理或未提供的工具。单次用户请求总共最多12次工具、6轮。当前场景：" + JSON.stringify(router.execute("get_scene_state"))}, {"role": "user", "content": prompt.left(6000)}]
 	_send()
 
 func _send() -> void:
 	rounds += 1
 	if rounds > 6:
-		_end("已达到6轮调用限制；已完成的操作保留，可继续提问。")
+		_end(preview_failure_message() if not last_preview_error.is_empty() else "已达到6轮调用限制；已完成的操作保留，可继续提问。")
 		return
 	var headers = PackedStringArray(["Content-Type: application/json"])
 	if not api_key.is_empty():
@@ -105,13 +111,32 @@ func _completed(result: int, code: int, _headers: PackedStringArray, body: Packe
 	if continuation is String:
 		assistant_turn["reasoning_content"] = continuation
 	messages.append(assistant_turn)
+	var preview_rejected := false
+	var preview_succeeded := false
 	for call in calls:
 		var args = Router.parse_json(call.function.arguments)
 		var outcome: Dictionary = router.execute(call.function.name, args)
 		call_count += 1
+		if call.function.name == "preview_orbits":
+			if outcome.get("ok", false):
+				preview_succeeded = true
+			else:
+				preview_rejected = true
+				last_preview_error = str(outcome.get("error", "请求参数无效。"))
 		tool_executed.emit(call.function.name, outcome)
 		messages.append({"role": "tool", "tool_call_id": call.id, "content": JSON.stringify(outcome)})
+	if preview_rejected:
+		failed_preview_rounds += 1
+		if failed_preview_rounds >= 2:
+			_end(preview_failure_message())
+			return
+	elif preview_succeeded:
+		failed_preview_rounds = 0
+		last_preview_error = ""
 	_send()
+
+func preview_failure_message() -> String:
+	return "已停止重复预演。%s 成功的预演结果和此前已执行的操作保留。" % last_preview_error
 
 func scrub(value: String) -> String:
 	return value.replace(api_key, "[已隐藏]") if not api_key.is_empty() else value
