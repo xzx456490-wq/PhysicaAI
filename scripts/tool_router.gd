@@ -1,6 +1,10 @@
 extends RefCounted
 ## 所有 UI / LLM 的修改走同一白名单。验证先于任何变更。
 const Simulation = preload("res://scripts/simulation.gd")
+const MIN_CELESTIAL_SEPARATION: float = 0.02
+# 两套系统每个 Verlet 子步各计算两次成对引力。将同步对照工作量设上限。
+const COMPARISON_PAIR_BUDGET: int = 500000
+const COMPARISON_INTERVALS: int = 10
 var app
 var audit: Array = []
 
@@ -101,9 +105,8 @@ func dispatch(n: String, a: Dictionary) -> Dictionary:
 			else:
 				if sim.bodies.size() >= 64:
 					return fail("天体数量上限64")
-				for b in sim.bodies:
-					if Simulation.vector(b.p).distance_to(Simulation.vector(a.position)) < 0.02:
-						return fail("新天体距离现有天体过近")
+				if overlaps_celestial(sim.bodies, a.position):
+					return fail("新天体距离现有天体过近")
 				sim.bodies.append(Simulation.body("天体 %d" % sim.bodies.size(), a.mass, a.position, a.velocity, r))
 			sim.rebaseline()
 			app.lab.rebuild_visuals()
@@ -118,6 +121,11 @@ func dispatch(n: String, a: Dictionary) -> Dictionary:
 			if a.property in ["position", "velocity"]:
 				if not vector_ok(a.value, 100.0):
 					return fail("需要有限的三元向量，绝对值≤100")
+				if a.property == "position":
+					if sim.mode == "rigid" and float(a.value[1]) + 1e-6 < rigid_vertical_extent(app.lab.rigids[id]):
+						return fail("新位置会让刚体穿过地面")
+					if sim.mode != "rigid" and overlaps_celestial(sim.bodies, a.value, id):
+						return fail("新位置距离其他天体过近")
 			elif a.property == "mass":
 				if not number(a.value, 0.01 if sim.mode == "rigid" else 1e-9, 100.0):
 					return fail("质量超出范围")
@@ -157,37 +165,95 @@ func dispatch(n: String, a: Dictionary) -> Dictionary:
 		"compare_experiments":
 			if not sim.mode in ["orbit", "three_body", "lorenz", "double_pendulum"] or not number(a.duration, 0.01, 10.0) or not number(a.perturbation, 1e-8, 0.01):
 				return fail("支持数值实验；时长0.01–10，扰动1e-8–0.01")
-			var first = Simulation.new()
-			var second = Simulation.new()
-			first.restore(sim.snapshot())
-			second.restore(sim.snapshot())
-			if sim.mode == "lorenz":
-				second.chaos[0][0] += a.perturbation
-			elif sim.mode == "double_pendulum":
-				second.pendulum[0][0] += a.perturbation
-			else:
-				second.bodies[-1].p[0] += a.perturbation
-			var steps: int = int(ceil(float(a.duration) / 0.002))
-			for _i in steps:
-				first.step(a.duration / steps)
-				second.step(a.duration / steps)
-			var difference: float
-			if sim.mode == "lorenz":
-				difference = Simulation.distance64(first.chaos[0], second.chaos[0])
-			elif sim.mode == "double_pendulum":
-				difference = Simulation.distance64(first.pendulum_coordinates(0), second.pendulum_coordinates(0))
-			else:
-				difference = Simulation.distance64(first.bodies[-1].p, second.bodies[-1].p)
-			return {"ok": true, "duration": a.duration, "initial_perturbation": a.perturbation, "final_position_difference": difference, "units": sim.units(), "method": "从当前状态复制两个独立系统，扰动最后天体x / Lorenz x / 双摆第一角，再同步数值积分；当前场景保持原状态"}
+			return compare_numeric_system(sim, float(a.duration), float(a.perturbation))
 		"generate_report":
 			return app.write_report()
 	return fail("未实现工具")
+
+static func overlaps_celestial(bodies: Array, position: Array, excluded: int = -1) -> bool:
+	for i in bodies.size():
+		if i != excluded and Simulation.distance64(bodies[i].p, position) < MIN_CELESTIAL_SEPARATION:
+			return true
+	return false
+
+static func rigid_vertical_extent(body: RigidBody3D) -> float:
+	var radius: float = body.get_meta("radius")
+	if body.get_meta("shape") != "box":
+		return radius
+	# 等边箱的竖直半高是局部三个半边在世界竖直方向投影的绝对值之和。
+	var basis: Basis = body.transform.basis
+	return radius * (absf(basis.x.y) + absf(basis.y.y) + absf(basis.z.y))
+
+static func compare_numeric_system(sim, duration: float, perturbation: float) -> Dictionary:
+	var steps: int = int(ceil(duration / 0.002))
+	var n: int = sim.bodies.size()
+	if sim.mode in ["orbit", "three_body"]:
+		if n == 0:
+			return fail("对照至少需要一个天体")
+		if 2 * steps * n * (n - 1) > COMPARISON_PAIR_BUDGET:
+			return fail("对照计算量过大，请缩短时长或减少天体数量")
+	var state: Dictionary = sim.snapshot()
+	state.history = []
+	var first = Simulation.new()
+	var second = Simulation.new()
+	first.restore(state)
+	second.restore(state)
+	var distance_unit: String
+	var perturbation_unit: String
+	match sim.mode:
+		"lorenz":
+			second.chaos[0][0] += perturbation
+			distance_unit = "无量纲"
+			perturbation_unit = "无量纲 x"
+		"double_pendulum":
+			second.pendulum[0][0] += perturbation
+			distance_unit = "m"
+			perturbation_unit = "rad"
+		_:
+			second.bodies[-1].p[0] += perturbation
+			distance_unit = "AU" if sim.mode == "orbit" else "约化长度"
+			perturbation_unit = distance_unit
+	var initial: float = comparison_distance(first, second)
+	var peak: float = initial
+	var peak_time: float = 0.0
+	var difference: float = initial
+	var timeline: Array = [{"elapsed": 0.0, "distance": initial}]
+	var intervals: int = mini(steps, COMPARISON_INTERVALS)
+	var next_mark: int = 1
+	for index in range(1, steps + 1):
+		first.step(duration / steps)
+		second.step(duration / steps)
+		difference = comparison_distance(first, second)
+		if not is_finite(difference):
+			return fail("对照积分出现非有限结果，当前场景未改变")
+		var elapsed: float = duration * index / steps
+		if difference > peak:
+			peak = difference
+			peak_time = elapsed
+		if index == roundi(float(next_mark * steps) / intervals):
+			timeline.append({"elapsed": elapsed, "distance": difference})
+			next_mark += 1
+	return {
+		"ok": true, "duration": duration, "start_time": sim.time, "integration_steps": steps,
+		"time_unit": {"orbit": "yr", "three_body": "约化时间", "double_pendulum": "s"}.get(sim.mode, "无量纲"),
+		"initial_perturbation": perturbation, "perturbation_unit": perturbation_unit,
+		"initial_position_difference": initial, "final_position_difference": difference,
+		"peak_position_difference": peak, "peak_elapsed": peak_time,
+		"distance_unit": distance_unit, "units": sim.units(), "timeline": timeline,
+		"method": "从当前状态复制两个独立系统，扰动最后天体 x / Lorenz 第一组 x / 双摆第一组第一角；比较末天体、第一组状态或摆端，峰值逐子步检查，不改现场。"
+	}
+
+static func comparison_distance(first, second) -> float:
+	match first.mode:
+		"lorenz": return Simulation.distance64(first.chaos[0], second.chaos[0])
+		"double_pendulum": return Simulation.distance64(first.pendulum_coordinates(0), second.pendulum_coordinates(0))
+		_: return Simulation.distance64(first.bodies[-1].p, second.bodies[-1].p)
 
 static func definitions() -> Array:
 	var mode_schema = {"type": "string", "enum": Simulation.MODES}
 	var vec = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
 	return [
-		definition("create_experiment", "重置并创建实验，会替换当前场景。orbit是太阳地球火星；three_body是8字三体；rigid为SI刚体；其余为双轨迹混沌。", {"mode": mode_schema}, ["mode"]),
+		definition("create_experiment", "重置并创建实验，会替换当前场景。orbit包含太阳、地球、火星、木星、土星；three_body是8字三体；rigid为SI刚体；其余为双轨迹混沌。", {"mode": mode_schema}, ["mode"]),
 		definition("spawn_object", "仅天体/刚体。位置速度单位由当前实验决定；天体不计算接触碰撞，radius仅显示。", {"position": vec, "velocity": vec, "mass": {"type": "number"}, "radius": {"type": "number"}, "shape": {"type": "string", "enum": ["sphere", "box"]}}, ["position", "velocity", "mass"]),
 		definition("modify_property", "以从0开始的物体编号修改质量/位置/速度；刚体还支持摩擦和弹性。修改后重设能量比较基线。", {"id": {"type": "integer"}, "property": {"type": "string", "enum": ["mass", "position", "velocity", "friction", "bounce"]}, "value": {"anyOf": [{"type": "number"}, vec]}}, ["id", "property", "value"]),
 		definition("set_gravity", "仅刚体和双摆；0–30 m/s²。", {"value": {"type": "number"}}, ["value"]),
@@ -196,7 +262,7 @@ static func definitions() -> Array:
 		definition("set_paused", "暂停或继续实际物理。", {"paused": {"type": "boolean"}}, ["paused"]),
 		definition("get_scene_state", "读取当前真实对象和参数。", {}, []),
 		definition("get_experiment_data", "读取实测统计和最近30次样本。Lorenz没有机械能定义。", {}, []),
-		definition("compare_experiments", "复制当前数值系统作独立对照积分，计算末态位置差；不会改变当前场景。", {"duration": {"type": "number"}, "perturbation": {"type": "number"}}, ["duration", "perturbation"]),
+		definition("compare_experiments", "复制当前数值系统作独立对照积分，返回带单位的分离时间序列、峰值和末态差；不会改变当前场景。", {"duration": {"type": "number"}, "perturbation": {"type": "number"}}, ["duration", "perturbation"]),
 		definition("generate_report", "把当前实测数据和模型局限写成中文Markdown报告和CSV，返回实际文件路径；不臆造结果。", {}, [])
 		,definition("set_quality", "切换GPU画质档位：eco节能，high高画质，ultra超高；均使用Forward+。", {"level": {"type": "string", "enum": ["eco", "high", "ultra"]}}, ["level"])
 		,definition("focus_object", "近距离观察天体表面，相机持续跟随该物体，不改变物理状态。", {"id": {"type": "integer"}}, ["id"])

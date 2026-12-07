@@ -21,6 +21,19 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     answer['tool_calls']=[call(4,'get_experiment_data',{})]
    else:
     data=tool_results[-1]['data']; answer['content']=f'本地协议测试完成：实测重力实验为{data["mode"]}，保留样本{data["retained_samples"]}。'
+  elif self.path=='/comparison':
+   if not tool_results:
+    answer['tool_calls']=[call(1,'create_experiment',{'mode':'lorenz'}),call(2,'set_paused',{'paused':True}),call(3,'compare_experiments',{'duration':0.08,'perturbation':0.001})]
+   else:
+    comp=tool_results[-1]
+    timeline=comp.get('timeline',[])
+    valid=(len(tool_results)==3 and all(r.get('ok') for r in tool_results)
+           and len(timeline)==11 and timeline[0].get('elapsed')==0
+           and abs(timeline[-1].get('elapsed',0)-0.08)<1e-10
+           and timeline[-1].get('distance')==comp.get('final_position_difference')
+           and comp.get('peak_position_difference',-1)>=comp.get('final_position_difference',0)
+           and comp.get('distance_unit')=='无量纲')
+    answer['content']='本地夹具确认收到真实对照时间序列。' if valid else '本地夹具未收到完整对照时间序列。'
   elif self.path=='/invalid_arguments':
    if not tool_results: answer['tool_calls']=[call(1,'set_gravity',{'value':'NaN'})]
    else: answer['content']='参数被实际校验拒绝：'+str(tool_results[-1].get('error'))

@@ -46,6 +46,8 @@ func run() -> void:
 	check("密钥只在内存且不写聊天/配置/存档", app.ai.api_key == generated and not app.transcript.get_parsed_text().contains(generated) and not FileAccess.get_file_as_string("res://records/api-user/settings.cfg").contains(generated) and not FileAccess.get_file_as_string("res://records/api-user/key_check.json").contains(generated))
 	app.submit_chat("/连接 http://127.0.0.1:18765/new different-model")
 	check("切换服务清除旧内存密钥", app.ai.api_key.is_empty())
+	await query("comparison")
+	check("真实对照经HTTP工具消息送回夹具", app.ai.call_count == 3 and app.ai.rounds == 2 and app.sim.mode == "lorenz" and app.sim.paused and app.transcript.get_parsed_text().contains("本地夹具确认收到真实对照时间序列。"))
 	var failures: int = results.filter(func(x): return not x.passed).size()
 	app.Storage.write_json("res://records/api-test-results.json", {"fixture": "本机真实HTTP协议夹具，不是实网大模型", "results": results, "failures": failures})
 	app.queue_free()

@@ -244,7 +244,7 @@ func units() -> String:
 	if mode == "orbit":
 		return "AU · yr · M☉；能量 M☉·AU²/yr²；显示半径夸大"
 	if mode == "three_body":
-		return "约化单位：G=1，初始各质量=1；显示半径仅示意"
+		return "约化单位：当前 G=" + str(g_constant) + "；显示半径仅示意"
 	if mode == "lorenz":
 		return "无量纲 Lorenz；时间为方程时间"
 	return "m · s · kg；能量 J"
