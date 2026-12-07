@@ -32,9 +32,16 @@ var visual_time: float = 0.0
 var trail_material: ShaderMaterial
 # Presentation state only: no camera, time or trail setting writes to the integrator.
 var orbital_closeup := false
+var solar_closeup := false
 var overview_composed := false
 var flight_start_us := -1
 const FLIGHT_SECONDS := 1.1
+const INTRO_SECONDS := 1.65
+const REVEAL_SECONDS := 0.32
+var startup_flight := false
+var has_started := false
+var presented_mode := ""
+var reveal_start_us := -1
 var start_pivot := Vector3.ZERO
 var start_angles := Vector2.ZERO
 var start_distance := 18.0
@@ -115,6 +122,7 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	# Wall time, independent of simulation speed/pause; reset to a local origin for shader precision.
 	var now := Time.get_ticks_usec()
+	if reveal_start_us >= 0: update_reveal(now)
 	if art_clock_us == 0: art_clock_us = now
 	visual_time = float(now - art_clock_us) / 1000000.0
 	if sim != null and sim.mode in ["orbit", "three_body"]:
@@ -123,6 +131,18 @@ func _process(_delta: float) -> void:
 			target = bodies_visual[focus_id].position
 		if focus_id >= 0 or flight_start_us >= 0:
 			update_camera()
+
+# The previous scene has already been committed by the integrator. Only fade
+# IN the newly created real scene; never simulate an in-between experiment,
+# pause input, read back the screen or draw a full-screen transition layer.
+func update_reveal(now: int) -> void:
+	if reveal_start_us < 0:
+		environment.tonemap_exposure = 1.0
+		return
+	var seconds := float(now - reveal_start_us) / 1000000.0
+	var t := smoothstep(0.0, REVEAL_SECONDS, seconds)
+	environment.tonemap_exposure = lerpf(0.10, 1.0, t)
+	if seconds >= REVEAL_SECONDS: reveal_start_us = -1
 
 func set_quality(level: String) -> void:
 	quality = level
@@ -135,6 +155,7 @@ func set_quality(level: String) -> void:
 	celestial.update(visual_time)
 
 func start_flight() -> void:
+	startup_flight = false
 	start_pivot = shown_pivot
 	start_angles = shown_angles
 	start_distance = shown_distance
@@ -150,6 +171,7 @@ func focus_body(id: int) -> bool:
 		return false
 	start_flight()
 	orbital_closeup = false
+	solar_closeup = false
 	overview_composed = false
 	focus_id = id
 	focus_radius = sim.bodies[id].radius * 2.0
@@ -166,12 +188,15 @@ func near_earth(animate: bool = true, dusk: bool = false) -> bool:
 	for id in mini(sim.bodies.size(), bodies_visual.size()):
 		if sim.bodies[id].name != "地球": continue
 		if animate: start_flight()
-		else: flight_start_us = -1
+		else:
+			flight_start_us = -1
+			startup_flight = false
 		focus_id = id
 		focus_radius = sim.bodies[id].radius * 2.0
 		target = bodies_visual[id].position
 		distance = focus_radius * 1.52
 		orbital_closeup = true
+		solar_closeup = false
 		overview_composed = false
 		azimuth = 1.42 if dusk else 1.04 # offset from current sun-facing longitude
 		elevation = 0.20
@@ -179,10 +204,86 @@ func near_earth(animate: bool = true, dusk: bool = false) -> bool:
 		return true
 	return false
 
+# A photographic study of the existing photosphere: the silhouette and
+# prominences are rendered by the same star as the full-disc view.
+func solar_limb(animate: bool = true) -> bool:
+	if sim.mode != "orbit" or bodies_visual.is_empty(): return false
+	var id := bodies_visual.find(celestial.primary_star)
+	if id < 0 or id >= sim.bodies.size(): return false
+	if animate: start_flight()
+	else:
+		flight_start_us = -1
+		startup_flight = false
+	focus_id = id
+	focus_radius = sim.bodies[id].radius * 2.0
+	target = bodies_visual[id].position
+	orbital_closeup = false
+	solar_closeup = true
+	overview_composed = false
+	distance = focus_radius * 1.66
+	azimuth = -0.08
+	elevation = 0.27
+	update_camera()
+	return true
+
+# Space -> Earth, once per session. Both ends are built in the moving
+# Earth's reference frame; even an accelerated experiment cannot leave
+# the camera interpolating toward an obsolete world-space position.
+func begin_arrival() -> void:
+	start_flight()
+	startup_flight = true
+	start_distance = focus_radius * 15.0
+	start_frame = Vector3.ZERO
+	update_camera()
+
+# Skip finishes the current move. A manual orbit/zoom instead takes over
+# the currently visible camera, without snapping to its destination.
+func skip_flight() -> bool:
+	if flight_start_us < 0: return false
+	flight_start_us = -1
+	startup_flight = false
+	if focus_id >= 0 and focus_id < bodies_visual.size():
+		target = bodies_visual[focus_id].position
+	update_camera()
+	return true
+
+# Ephemeral undo bookmark, not a simulation save. Store elapsed wall time
+# instead of a raw timestamp so restoring cannot resume an expired flight.
+func capture_view() -> Dictionary:
+	return {"focus_id": focus_id, "radius": focus_radius, "target": target,
+		"distance": distance, "azimuth": azimuth, "elevation": elevation,
+		"earth": orbital_closeup, "solar": solar_closeup, "overview": overview_composed,
+		"startup": startup_flight, "elapsed_us": Time.get_ticks_usec() - flight_start_us if flight_start_us >= 0 else -1,
+		"reveal_us": Time.get_ticks_usec() - reveal_start_us if reveal_start_us >= 0 else -1,
+		"start_pivot": start_pivot, "start_angles": start_angles,
+		"start_distance": start_distance, "start_frame": start_frame}
+
+func restore_view(saved: Dictionary) -> void:
+	if saved.is_empty(): return
+	focus_id = saved.focus_id if saved.focus_id >= 0 and saved.focus_id < bodies_visual.size() else -1
+	focus_radius = saved.radius
+	target = bodies_visual[focus_id].position if focus_id >= 0 else saved.target
+	distance = saved.distance
+	azimuth = saved.azimuth
+	elevation = saved.elevation
+	orbital_closeup = saved.earth and focus_id >= 0
+	solar_closeup = saved.solar and focus_id >= 0
+	overview_composed = saved.overview
+	startup_flight = saved.startup and orbital_closeup
+	flight_start_us = Time.get_ticks_usec() - int(saved.elapsed_us) if saved.elapsed_us >= 0 else -1
+	start_pivot = saved.start_pivot
+	start_angles = saved.start_angles
+	start_distance = saved.start_distance
+	start_frame = saved.start_frame
+	reveal_start_us = Time.get_ticks_usec() - int(saved.reveal_us) if saved.get("reveal_us", -1) >= 0 else -1
+	update_reveal(Time.get_ticks_usec())
+	update_camera()
+
 func overview() -> void:
 	start_flight()
 	focus_id = -1
 	orbital_closeup = false
+	solar_closeup = false
 	focus_radius = 0.1
 	target = Vector3.ZERO
 	distance = 18.0
@@ -270,6 +371,8 @@ func clear_objects() -> void:
 	selected_id = -1
 	focus_id = -1
 	orbital_closeup = false
+	solar_closeup = false
+	startup_flight = false
 	overview_composed = false
 	flight_start_us = -1
 
@@ -301,7 +404,13 @@ func setup() -> void:
 	grid_node.visible = sim.mode == "rigid"
 	environment.ambient_light_energy = 0.035 if sim.mode in ["orbit", "three_body"] else 0.35
 	if sim.mode == "orbit":
-		near_earth(false)
+		if near_earth(false) and not has_started:
+			begin_arrival()
+	var now := Time.get_ticks_usec()
+	reveal_start_us = now if has_started and presented_mode != sim.mode else -1
+	presented_mode = sim.mode
+	update_reveal(now)
+	has_started = true
 	update_camera()
 
 func rebuild_visuals() -> void:
@@ -565,6 +674,11 @@ func update_camera() -> void:
 		bearing += sun_heading(focus_id)
 		var limb_angle := asin(clampf(focus_radius / maxf(distance, 0.001), 0.0, 0.999))
 		framing = Vector3(limb_angle * -0.26, limb_angle * 0.62, limb_angle * 0.16)
+	elif solar_closeup:
+		# Moderate crop on the left/bottom; the upper-right limb and open
+		# corona remain clear of the composer across aspect ratios.
+		var limb_angle := asin(clampf(focus_radius / maxf(distance, 0.001), 0.0, 0.999))
+		framing = Vector3(-0.66, 0.54, 0.11) * limb_angle
 	elif overview_composed:
 		# Aim slightly below the envelope so no outer trail is hidden by the bottom composer.
 		framing.y = -0.065
@@ -574,14 +688,21 @@ func update_camera() -> void:
 	shown_frame = framing
 	if flight_start_us >= 0:
 		var elapsed := float(Time.get_ticks_usec() - flight_start_us) / 1000000.0
-		var t := smoothstep(0.0, FLIGHT_SECONDS, elapsed)
-		shown_pivot = start_pivot.lerp(target, t)
-		shown_angles = Vector2(lerp_angle(start_angles.x, bearing, t), lerpf(start_angles.y, elevation, t))
+		var seconds := INTRO_SECONDS if startup_flight else FLIGHT_SECONDS
+		var t := smoothstep(0.0, seconds, elapsed)
+		if startup_flight:
+			shown_angles = Vector2(bearing - (1.0 - t) * 0.32, elevation + (1.0 - t) * 0.10)
+		else:
+			shown_pivot = start_pivot.lerp(target, t)
+			shown_angles = Vector2(lerp_angle(start_angles.x, bearing, t), lerpf(start_angles.y, elevation, t))
 		# Logarithmic dolly plus clearance while crossing the space between bodies.
 		shown_distance = exp(lerpf(log(maxf(0.001, start_distance)), log(maxf(0.001, distance)), t))
-		shown_distance += start_pivot.distance_to(target) * 0.34 * sin(PI * t)
+		if not startup_flight:
+			shown_distance += start_pivot.distance_to(target) * 0.34 * sin(PI * t)
 		shown_frame = start_frame.lerp(framing, t)
-		if elapsed >= FLIGHT_SECONDS: flight_start_us = -1
+		if elapsed >= seconds:
+			flight_start_us = -1
+			startup_flight = false
 	var a := shown_angles.x
 	var e := shown_angles.y
 	camera.position = shown_pivot + Vector3(sin(a) * cos(e), sin(e), cos(a) * cos(e)) * shown_distance
@@ -596,8 +717,10 @@ func update_camera() -> void:
 func interrupt_flight() -> void:
 	if flight_start_us < 0: return
 	flight_start_us = -1
+	startup_flight = false
 	focus_id = -1
 	orbital_closeup = false
+	solar_closeup = false
 	overview_composed = false
 	focus_radius = 0.1
 	# Keep the exact drawn eye and sightline; don't jump to the previous destination.
@@ -630,7 +753,7 @@ func handle_input(event: InputEvent) -> void:
 			elevation = clampf(elevation + event.relative.y * sensitivity, -1.45, 1.45)
 		elif event.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
 			# Rebase the oblique shot before panning so the first drag doesn't snap the view.
-			if (orbital_closeup or overview_composed) and flight_start_us < 0: start_flight()
+			if (orbital_closeup or solar_closeup or overview_composed) and flight_start_us < 0: start_flight()
 			interrupt_flight()
 			focus_id = -1
 			target += (-camera.global_basis.x * event.relative.x + camera.global_basis.y * event.relative.y) * distance * 0.0015
