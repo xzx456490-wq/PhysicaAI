@@ -2,7 +2,7 @@ extends RefCounted
 ## 所有 UI / LLM 的修改走同一白名单。验证先于任何变更。
 const Simulation = preload("res://scripts/simulation.gd")
 const MIN_CELESTIAL_SEPARATION: float = 0.02
-# 两套系统每个 Verlet 子步各计算两次成对引力。将同步对照工作量设上限。
+# 两套系统共享成对计算工作量上限；轨道求解器逐次按当下天体数量记账。
 const COMPARISON_PAIR_BUDGET: int = 500000
 const COMPARISON_INTERVALS: int = 10
 var app
@@ -223,32 +223,10 @@ func solar_remove(a: Dictionary, tx: Dictionary) -> Dictionary:
 	app.refresh_celestial_after_edit()
 	return {"ok": true, "uid": removed.uid, "name": removed.name, "removed": removed, "remaining": sim.bodies.size(), "undoable": true}
 
-# A single orbital substep may replace two colliding bodies with up to three
-# pieces (net +1). A budget based on just the initial count would undercount.
-# Sum max(1, n*(n-1)/2) from n to n+work-1, capped at the scene maximum.
-static func _pair_bound(count: int, work: int) -> int:
-	if work <= 0: return 0
-	var n := clampi(count, 1, 64)
-	var stop := mini(64, n + work)
-	var covered := stop - n
-	var bound := int((stop * (stop - 1) * (stop - 2) - n * (n - 1) * (n - 2)) / 6.0)
-	if n == 1 and covered > 0: bound += 1
-	return bound + (work - covered) * 2016
-
-static func _step_charge(count: int, work: int, unchanged_topology: bool) -> int:
-	if unchanged_topology: return maxi(1, int(count * (count - 1) / 2.0)) * work
-	return _pair_bound(count, work)
-
-static func _allowed_steps(count: int, remaining: int, budget: int) -> int:
-	var low := 0
-	var high := mini(Simulation.LIMIT_STEPS, remaining)
-	while high > low:
-		var mid := int((low + high + 1) / 2.0)
-		if _pair_bound(count, mid) <= budget: low = mid
-		else: high = mid - 1
-	return low
-
-func solar_preview(a: Dictionary) -> Dictionary:
+# Pair work is one full n·(n−1)/2 charge per orbital substep or post-contact
+# rescan, measured by Simulation before each pass, not a count of individual
+# force evaluations. Newly created fragments change the very next pass's cost.
+func solar_preview(a: Dictionary, pair_budget: int = PREVIEW_PAIR_WORK) -> Dictionary:
 	var days = a.get("duration_days")
 	if not number(days, PREVIEW_MIN_DAYS, PREVIEW_MAX_DAYS):
 		return {"ok": false, "code": "preview_duration_out_of_range",
@@ -281,35 +259,34 @@ func solar_preview(a: Dictionary) -> Dictionary:
 	var reason := ""
 	var visits := 0
 	var steps_left := PREVIEW_SUBSTEPS
-	var pairs_left := PREVIEW_PAIR_WORK
-	for _chunk in 640:
-		var left := duration - (copy.time - from)
-		if left <= maxf(1e-13, duration * 1e-11): break
-		if Time.get_ticks_msec() >= deadline:
-			reason = "本次预演达到计算预算；只报告实际算到的区间"
-			break
-		var old_time: float = copy.time
-		var prior_n: int = copy.bodies.size()
-		var prior_rev: int = copy.topology_revision
-		copy.orbit_work_limit = _allowed_steps(prior_n, steps_left, pairs_left)
-		if copy.orbit_work_limit <= 0:
+	var pairs_left := pair_budget
+	var tolerance := maxf(1e-13, duration * 1e-11)
+	while duration - (copy.time - from) > tolerance:
+		if steps_left <= 0 or pairs_left <= 0:
 			reason = "达到实际数值子步或天体对计算预算；本次预演提前结束"
 			break
-		copy.step(minf(left, 0.001))
+		if Time.get_ticks_msec() >= deadline:
+			reason = "本次预演达到计算时间预算；只报告实际算到的区间"
+			break
+		var old_time: float = copy.time
+		var left := duration - (old_time - from)
+		copy.orbit_work_limit = mini(Simulation.LIMIT_STEPS, steps_left)
+		copy.orbit_pair_limit = pairs_left
+		copy.step(minf(left, 0.002))
 		visits += 1
 		steps_left -= copy.last_orbit_work
-		pairs_left -= _step_charge(prior_n, copy.last_orbit_work, prior_rev == copy.topology_revision)
+		pairs_left -= copy.last_orbit_pairs
 		if not copy.step_issue.is_empty() or copy.time <= old_time:
 			reason = copy.step_issue if not copy.step_issue.is_empty() else "积分没有继续推进"
 			break
 	var elapsed := maxf(0.0, copy.time - from)
-	var complete: bool = absf(duration - elapsed) <= maxf(1e-13, duration * 1e-11)
+	var complete: bool = reason.is_empty() and absf(duration - elapsed) <= tolerance
 	var idx := solar_index(copy.bodies, {"uid": start_uid})
 	var ri := solar_index(copy.bodies, {"uid": ref_uid}) if ref_uid >= 0 else -1
 	var new_events: Array = copy.events.filter(func(ev): return int(ev.event_id) > last_event)
 	var result := {"ok": true, "complete": complete, "requested_days": float(days), "calculated_days": elapsed * DAYS_PER_YEAR, "time_unit": "day", "scene_start_year": from,
 		"uid": start_uid, "name": target.name, "start": detail(target, id), "end": detail(copy.bodies[idx], idx) if idx >= 0 else null,
-		"target_survives": idx >= 0, "events": new_events, "integration_chunks": visits, "orbital_substeps": PREVIEW_SUBSTEPS - steps_left, "upper_bound_pair_steps": PREVIEW_PAIR_WORK - pairs_left, "stop_reason": reason,
+		"target_survives": idx >= 0, "events": new_events, "integration_chunks": visits, "orbital_substeps": PREVIEW_SUBSTEPS - steps_left, "orbital_pair_work": pair_budget - pairs_left, "pair_work_budget": pair_budget, "stop_reason": reason,
 		"note": "当前状态的独立副本；局限于实算时段、软化牛顿引力及近似的合并、碎裂和黑洞捕获，不证明长期稳定。"}
 	if ref_uid >= 0:
 		result.reference_name = live.bodies[ref_id].name
@@ -505,13 +482,23 @@ static func rigid_vertical_extent(body: RigidBody3D) -> float:
 	var basis: Basis = body.transform.basis
 	return radius * (absf(basis.x.y) + absf(basis.y.y) + absf(basis.z.y))
 
-static func compare_numeric_system(sim, duration: float, perturbation: float) -> Dictionary:
+static func incomplete_orbit_comparison(message: String, first, second, start: float, requested: float, used: int, budget: int) -> Dictionary:
+	var first_elapsed := maxf(0.0, first.time - start)
+	var second_elapsed := maxf(0.0, second.time - start)
+	var common_elapsed := minf(first_elapsed, second_elapsed)
+	# Report integration coverage, not aligned trajectories; the chat shows only error text.
+	var explanation := "%s\n两份副本共同实算 %.8f / %.8f 年，未输出对照曲线。" % [message, common_elapsed, requested]
+	return {"ok": false, "complete": false, "error": explanation, "requested_duration": requested,
+		"calculated_duration": common_elapsed, "first_calculated_duration": first_elapsed,
+		"second_calculated_duration": second_elapsed, "time_unit": "yr", "orbital_pair_work": used, "pair_work_budget": budget}
+
+static func compare_numeric_system(sim, duration: float, perturbation: float, pair_budget: int = COMPARISON_PAIR_BUDGET) -> Dictionary:
 	var steps: int = int(ceil(duration / 0.002))
 	var n: int = sim.bodies.size()
 	if sim.mode in ["orbit", "three_body"]:
 		if n == 0:
 			return fail("对照至少需要一个天体")
-		if 2 * steps * n * (n - 1) > COMPARISON_PAIR_BUDGET:
+		if sim.mode == "three_body" and 2 * steps * n * (n - 1) > COMPARISON_PAIR_BUDGET:
 			return fail("对照计算量过大，请缩短时长或减少天体数量")
 	var state: Dictionary = sim.snapshot()
 	state.history = []
@@ -543,26 +530,30 @@ static func compare_numeric_system(sim, duration: float, perturbation: float) ->
 	var next_mark: int = 1
 	var watch_uid = first.bodies[-1].get("uid") if sim.mode == "orbit" else null
 	var limit_ms := Time.get_ticks_msec() + 4000
-	var orbit_pairs_left := COMPARISON_PAIR_BUDGET
+	var orbit_pairs_left := pair_budget
+	var start_time: float = state.time
 	for index in range(1, steps + 1):
-		if Time.get_ticks_msec() > limit_ms: return fail("对照计算超出实际时间预算，现场未改动；请缩短时长")
+		if Time.get_ticks_msec() >= limit_ms:
+			var message := "对照计算超出实际时间预算，现场未改动；请缩短时长"
+			if sim.mode == "orbit":
+				return incomplete_orbit_comparison(message, first, second, start_time, duration, pair_budget - orbit_pairs_left, pair_budget)
+			return fail(message)
 		if sim.mode == "orbit":
 			for replica in [first, second]:
-				var prior_n: int = replica.bodies.size()
-				var prior_rev: int = replica.topology_revision
-				replica.orbit_work_limit = _allowed_steps(prior_n, Simulation.LIMIT_STEPS, orbit_pairs_left)
-				if replica.orbit_work_limit <= 0: return fail("实际天体对/子步计算量超限，停止对照；现场未改动")
+				replica.orbit_pair_limit = orbit_pairs_left
 				replica.step(duration / steps)
-				orbit_pairs_left -= _step_charge(prior_n, replica.last_orbit_work, prior_rev == replica.topology_revision)
+				orbit_pairs_left -= replica.last_orbit_pairs
+				if not replica.step_issue.is_empty():
+					var message: String = "对照未算完请求时段，现场未改动：" + replica.step_issue
+					return incomplete_orbit_comparison(message, first, second, start_time, duration, pair_budget - orbit_pairs_left, pair_budget)
 		else:
 			first.step(duration / steps)
 			second.step(duration / steps)
 		if sim.mode == "orbit":
-			if not first.step_issue.is_empty() or not second.step_issue.is_empty():
-				return fail("对照系统的近遇触发积分保护，未算完请求时段；现场未改动")
 			var i := solar_index(first.bodies, {"uid": watch_uid})
 			var j := solar_index(second.bodies, {"uid": watch_uid})
-			if mini(i, j) < 0: return fail("对照目标在积分中被并合/捕获，不再存在两条可比轨迹；现场未改动")
+			if mini(i, j) < 0:
+				return incomplete_orbit_comparison("对照目标在积分中被并合/捕获，不再存在两条可比轨迹；现场未改动", first, second, start_time, duration, pair_budget - orbit_pairs_left, pair_budget)
 			difference = Simulation.distance64(first.bodies[i].p, second.bodies[j].p)
 		else:
 			difference = comparison_distance(first, second)
@@ -572,15 +563,18 @@ static func compare_numeric_system(sim, duration: float, perturbation: float) ->
 		var elapsed: float = first.time - float(state.time)
 		var tolerance := maxf(1e-10, requested_elapsed * 1e-9)
 		if absf(elapsed - requested_elapsed) > tolerance or absf(elapsed - (second.time - float(state.time))) > tolerance:
-			return fail("副本未到达同一实算时刻，不返回不可比的轨迹；现场未改动")
+			var message := "副本未到达同一实算时刻，不返回不可比的轨迹；现场未改动"
+			if sim.mode == "orbit":
+				return incomplete_orbit_comparison(message, first, second, start_time, duration, pair_budget - orbit_pairs_left, pair_budget)
+			return fail(message)
 		if difference > peak:
 			peak = difference
 			peak_time = elapsed
 		if index == roundi(float(next_mark * steps) / intervals):
 			timeline.append({"elapsed": elapsed, "distance": difference})
 			next_mark += 1
-	return {
-		"ok": true, "duration": duration, "start_time": sim.time, "integration_steps": steps,
+	var result := {
+		"ok": true, "complete": true, "duration": duration, "calculated_duration": first.time - start_time, "start_time": sim.time, "integration_steps": steps,
 		"time_unit": {"orbit": "yr", "three_body": "约化时间", "double_pendulum": "s"}.get(sim.mode, "无量纲"),
 		"initial_perturbation": perturbation, "perturbation_unit": perturbation_unit,
 		"initial_position_difference": initial, "final_position_difference": difference,
@@ -588,6 +582,10 @@ static func compare_numeric_system(sim, duration: float, perturbation: float) ->
 		"distance_unit": distance_unit, "units": sim.units(), "timeline": timeline,
 		"method": "从当前状态复制两个独立系统，扰动最后天体 x / Lorenz 第一组 x / 双摆第一组第一角；比较同一目标或摆端，峰值取对齐的采样时刻（不含内部自适应子步之间的峰），不改现场。"
 	}
+	if sim.mode == "orbit":
+		result.orbital_pair_work = pair_budget - orbit_pairs_left
+		result.pair_work_budget = pair_budget
+	return result
 
 static func comparison_distance(first, second) -> float:
 	match first.mode:

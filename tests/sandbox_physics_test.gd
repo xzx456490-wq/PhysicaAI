@@ -84,6 +84,58 @@ func _initialize() -> void:
 	if reloaded.ok: tmp.restore(reloaded.data)
 	ck("minimum-mass black hole survives actual serialized round trip with exact inferred horizon", save_ok and reloaded.ok and tmp.bodies[-1].m == small_mass and tmp.bodies[-1].physical_radius == small_rs, reloaded.get("error", ""))
 	if FileAccess.file_exists(path): DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	var launch := sim.impact_demo_state()
+	sim.restore(launch)
+	for _i in 322:
+		sim.step(0.1 / 120.0)
+	var events_copy: Array = sim.events
+	var first: Dictionary = events_copy[0] if events_copy.size() > 0 else {}
+	var second: Dictionary = events_copy[1] if events_copy.size() > 1 else {}
+	ck("physical demo reproduces two separated impacts at 120 Hz/0.1× with no scripted trigger",
+		events_copy.size() == 2 and first.get("type") == "fragment" and second.get("type") == "fragment" and first.time > 0.05 and second.time - first.time > 0.1 and second.time < 0.26,
+		events_copy.map(func(e): return [e.time,e.type,e.generation,e.parent_event_ids]))
+	ck("second real collision hits original C with a first-generation fragment",
+		second.get("removed_uid") == 2 and second.get("survivor_uid") in first.get("fragment_uids",[]) and second.get("generation") == 1 and second.get("parent_event_ids") == [1])
+	var emitted: Array = first.get("fragment_details", [])
+	var valid_birth := emitted.size() == 3
+	for i in emitted.size():
+		var a: Dictionary = emitted[i]
+		valid_birth = valid_birth and a.radius_au > 0.0 and a.mass_solar > 0.0
+		for j in range(i + 1, emitted.size()):
+			var b: Dictionary = emitted[j]
+			valid_birth = valid_birth and Sim.distance64(a.position_au,b.position_au) > a.radius_au + b.radius_au
+	ck("actual event birth positions do not overlap and every radius is positive",valid_birth)
+	ck("oblique impact derives incidence and coupled energy from contact vectors",first.get("incidence",0.0) > 0.85 and first.get("incidence",1.0) < 0.99 and first.coupled_energy < first.impact_energy)
+	var chain_mass := 0.0
+	var chain_momentum := [0.0,0.0,0.0]
+	for b in sim.bodies:
+		chain_mass += b.m
+		for k in 3: chain_momentum[k] += b.m * b.v[k]
+	var unperturbed_momentum := [13.06e-6 / sqrt(20.0),0.0,0.0]
+	ck("entire two-impact chain retains total mass and vector momentum",
+		absf(chain_mass - 4.6e-6)<1e-17 and Sim.distance64(chain_momentum, unperturbed_momentum) < 5e-18,chain_momentum)
+	var path2 := "user://sandbox-chain-%d.json" % Time.get_ticks_usec()
+	var saved_ok := Store.write_json(path2,sim.snapshot()) == OK
+	var saved := Store.read_experiment(path2)
+	if saved.ok: tmp.restore(saved.data)
+	ck("disk reload preserves chained event provenance and live fragment state",
+		saved_ok and saved.ok and tmp.events.size()==2 and tmp.events[-1].parent_event_ids == [1] and tmp.bodies[-1].last_impact_id == 2,
+		saved.get("error",""))
+	if FileAccess.file_exists(path2): DirAccess.remove_absolute(ProjectSettings.globalize_path(path2))
+	var miss := launch.duplicate(true)
+	miss.bodies[2].p[2] += 0.2
+	sim.restore(miss)
+	for _i in 322: sim.step(0.1 / 120.0)
+	ck("moving C aside prevents the follow-on hit (negative control)",sim.events.size()==1 and sim.events[0].generation==0,sim.events.size())
+	sim.restore(launch)
+	sim.orbit_pair_limit = 2
+	sim.step(0.001)
+	ck("strict pair work limit stops before any overrunning substep",sim.time==0.0 and sim.last_orbit_pairs==0 and sim.paused and not sim.step_issue.is_empty())
+	sim.orbit_pair_limit = 9223372036854775807
+	sim.reset("orbit")
+	sim.bodies = [entity(0,"高能 A",1e-7,-0.01,75.0,0.001),entity(1,"高能 B",1e-7,0.01,-75.0,0.001)]
+	sim.step(0.0002)
+	ck("extreme head-on collision makes six real gravitating fragments within the cap",sim.events.size()==1 and sim.bodies.size()==6 and sim.events[0].fragment_details.size()==6)
 	sim.reset("orbit")
 	var rs := Sim.schwarzschild_radius_au(1e4)
 	sim.bodies = [entity(11,"BH",1e4,0,0,rs,"black_hole"),entity(12,"P",1e-9,2*rs,-100.0,0.1)]
