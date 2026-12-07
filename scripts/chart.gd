@@ -67,7 +67,7 @@ static func axis_titles(mode: String, key: String) -> PackedStringArray:
 		"orbit":
 			signal_title = "机械能 / M☉·AU²/yr²"
 			speed_title = "最大速度 / AU/yr"
-			dist_title = "日地距离 / AU"
+			dist_title = "前两天体间距 / AU"
 			time_title = "时间 / yr"
 		"three_body":
 			signal_title = "机械能 / 约化单位"
@@ -94,6 +94,10 @@ func _draw() -> void:
 	var data := measured_series(sim.history, metric)
 	var titles := axis_titles(sim.mode, metric)
 	var title := titles[0]
+	if sim.mode == "orbit" and metric == "distance" and sim.bodies.size() < 2:
+		draw_string(font, Vector2(14, 20), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, line_color)
+		draw_string(font, Vector2(14, 62), "不适用：当前少于两个天体", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, muted)
+		return
 	if data.count < 2:
 		draw_string(font, Vector2(14, 20), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, line_color)
 		draw_string(font, Vector2(14, 62), "等待真实数据  ·  已采集 %d 个有效样本" % data.count, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, muted)

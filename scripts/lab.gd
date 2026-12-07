@@ -6,14 +6,19 @@ const Celestial = preload("res://scripts/celestial.gd")
 const COLORS = [Color("f8bf78"), Color("65e1da"), Color("9c9fff"), Color("ed93c5"), Color("8bdab0")]
 # Curated display magnification in the Solar overview only. Neither model
 # radii, path coordinates, masses nor the solver are changed.
-const OVERVIEW_DISC_SCALE := {"太阳": 7.0, "地球": 6.0, "火星": 7.5, "木星": 3.4, "土星": 2.35}
-const ORBIT_COLORS = [Color("e3a46d"), Color("70c5f4"), Color("d39377"), Color("eecca0"), Color("87ccb8")]
+const OVERVIEW_DISC_SCALE := {"太阳": 7.0, "地球": 6.0, "火星": 7.5, "木星": 3.4, "土星": 3.1, "水星": 5.0, "金星": 5.2, "天王星": 5.6, "海王星": 6.0, "月球": 2.3}
+const ORBIT_COLORS = [Color("e3a46d"), Color("70c5f4"), Color("d39377"), Color("eecca0"), Color("87ccb8"), Color("aba399"), Color("f1d492"), Color("8cdbde"), Color("81aefb"), Color("c4c4bb")]
 var sim
 var camera: Camera3D
 var object_root: Node3D
 var trail_node: MeshInstance3D
 var grid_node: MeshInstance3D
 var bodies_visual: Array = []
+const ImpactShader = preload("res://shaders/sandbox_impact.gdshader")
+var impact_effects: Array = []
+var last_impact_id := 0
+var impact_clock := 0
+var render_keys: Array = [] # stable identity for tracking, not current array index
 var rigids: Array = []
 var paths: Array = []
 var pendulum_rods: Array = []
@@ -134,6 +139,8 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	# Wall time, independent of simulation speed/pause; reset to a local origin for shader precision.
 	var now := Time.get_ticks_usec()
+	if not impact_effects.is_empty():
+		_update_impacts(now)
 	if reveal_start_us >= 0: update_reveal(now)
 	if art_clock_us == 0: art_clock_us = now
 	visual_time = float(now - art_clock_us) / 1000000.0
@@ -176,8 +183,23 @@ func start_flight() -> void:
 	flight_start_us = Time.get_ticks_usec()
 
 func sun_heading(id: int) -> float:
-	var direction: Vector3 = bodies_visual[0].position - bodies_visual[id].position
+	var direction: Vector3 = celestial.sun_direction(bodies_visual[id])
 	return atan2(direction.x, direction.z) if direction.length_squared() > 1e-10 else -1.2
+
+# Actual drawn disc radius in world units (excludes corona, rings and disk).
+func visual_radius(id: int) -> float:
+	if id < 0 or id >= bodies_visual.size(): return 0.0
+	var node: Node3D = bodies_visual[id]
+	return float(node.get_meta("mesh_radius", 0.0)) * node.scale.x
+
+# The Solar display exaggerates radii, not separation. At Lunar focus the ordinary
+# Earth mesh would enclose the Moon. Use a common 24x true-radius illustration
+# for the Earth/Moon pair; centers, velocities, trails and drag mapping are unmodified.
+func close_radius(id: int) -> float:
+	var body: Dictionary = sim.bodies[id]
+	if focus_id >= 0 and focus_id < sim.bodies.size() and sim.bodies[focus_id].name == "月球" and body.name in ["月球", "地球"] and float(body.get("physical_radius", 0.0)) > 0:
+		return float(body.physical_radius) * 5.0 * 24.0
+	return float(body.radius) * 2.0
 
 func focus_body(id: int) -> bool:
 	if not sim.mode in ["orbit", "three_body"] or id < 0 or id >= bodies_visual.size():
@@ -187,11 +209,15 @@ func focus_body(id: int) -> bool:
 	solar_closeup = false
 	overview_composed = false
 	focus_id = id
-	focus_radius = sim.bodies[id].radius * 2.0
+	focus_radius = close_radius(id)
 	target = bodies_visual[id].position
-	distance = focus_radius * (7.0 if sim.bodies[id].name == "土星" else 3.8)
+	distance = focus_radius * (9.5 if sim.bodies[id].get("kind") == "black_hole" else (7.0 if sim.bodies[id].name == "土星" else 3.8))
 	azimuth = sun_heading(id) + 0.7
 	elevation = 0.24
+	if sim.bodies[id].get("kind") == "black_hole":
+		# Showcase the disk obliquely rather than accidentally edge-on.
+		azimuth = 0.85
+		elevation = 0.64
 	update_camera()
 	return true
 
@@ -205,7 +231,7 @@ func near_earth(animate: bool = true, dusk: bool = false) -> bool:
 			flight_start_us = -1
 			startup_flight = false
 		focus_id = id
-		focus_radius = sim.bodies[id].radius * 2.0
+		focus_radius = close_radius(id)
 		target = bodies_visual[id].position
 		distance = focus_radius * 1.52
 		orbital_closeup = true
@@ -228,7 +254,7 @@ func solar_limb(animate: bool = true) -> bool:
 		flight_start_us = -1
 		startup_flight = false
 	focus_id = id
-	focus_radius = sim.bodies[id].radius * 2.0
+	focus_radius = close_radius(id)
 	target = bodies_visual[id].position
 	orbital_closeup = false
 	solar_closeup = true
@@ -306,7 +332,7 @@ func overview() -> void:
 	overview_composed = sim.mode in ["orbit", "three_body"] and not bodies_visual.is_empty()
 	if overview_composed:
 		# Fit an envelope around measured extents, not an invented orbit.
-		if sim.mode == "orbit": target = bodies_visual[0].position
+		if sim.mode == "orbit" and is_instance_valid(celestial.primary_star): target = celestial.primary_star.position
 		var horizontal := 1.0
 		var height := 0.0
 		for i in bodies_visual.size():
@@ -380,6 +406,7 @@ func clear_objects() -> void:
 		object_root.remove_child(n)
 		n.queue_free()
 	bodies_visual.clear()
+	render_keys.clear()
 	rigids.clear()
 	pendulum_rods.clear()
 	paths.clear()
@@ -416,7 +443,7 @@ func setup() -> void:
 	rebuild_visuals()
 	key_light.visible = sim.mode not in ["orbit", "three_body"]
 	fill_light.visible = key_light.visible
-	sun_light.visible = sim.mode == "orbit"
+	sun_light.visible = sim.mode == "orbit" and is_instance_valid(celestial.primary_star)
 	grid_node.visible = sim.mode == "rigid"
 	environment.ambient_light_energy = 0.035 if sim.mode in ["orbit", "three_body"] else 0.35
 	if sim.mode == "orbit" and not has_started and solar_navigation:
@@ -433,21 +460,19 @@ func setup() -> void:
 	update_camera()
 
 func rebuild_visuals() -> void:
+	_reset_impacts()
 	if sim.mode == "rigid":
 		return
 	for n in object_root.get_children():
 		object_root.remove_child(n)
 		n.queue_free()
 	bodies_visual.clear()
+	render_keys.clear()
 	pendulum_rods.clear()
 	paths.clear()
 	celestial.clear()
 	if sim.mode in ["orbit", "three_body"]:
-		for i in sim.bodies.size():
-			var node = celestial.make_body(sim.bodies[i].name, sim.bodies[i].radius * 2.0, (i == 0 and sim.mode == "orbit") or sim.mode == "three_body", i)
-			object_root.add_child(node)
-			bodies_visual.append(node)
-			paths.append([])
+		_sync_body_nodes()
 	elif sim.mode == "lorenz":
 		for i in 2:
 			var node = sphere(0.12, COLORS[i + 1], true)
@@ -597,13 +622,124 @@ func restore_rigids(states: Array) -> void:
 static func arr(v: Vector3) -> Array:
 	return [float(v.x), float(v.y), float(v.z)]
 
+func _body_key(b: Dictionary, i: int) -> String:
+	return "%s:%s:%s" % [b.get("uid", i), b.get("kind", "star" if sim.mode == "three_body" or i == 0 else "planet"), b.name]
+
+func _sync_body_nodes() -> void:
+	var keys: Array = []
+	for i in sim.bodies.size(): keys.append(_body_key(sim.bodies[i], i))
+	if keys == render_keys: return
+	var old_nodes := {}
+	var old_paths := {}
+	var follow: String = render_keys[focus_id] if focus_id >= 0 and focus_id < render_keys.size() else ""
+	var selected_key: String = render_keys[selected_id] if selected_id >= 0 and selected_id < render_keys.size() else ""
+	for i in render_keys.size():
+		old_nodes[render_keys[i]] = bodies_visual[i]
+		old_paths[render_keys[i]] = paths[i]
+		if not keys.has(render_keys[i]):
+			celestial.forget_body(bodies_visual[i])
+			object_root.remove_child(bodies_visual[i])
+			bodies_visual[i].queue_free()
+	bodies_visual = []
+	paths = []
+	for i in sim.bodies.size():
+		var b: Dictionary = sim.bodies[i]
+		var key: String = keys[i]
+		var node: MeshInstance3D = old_nodes.get(key)
+		if node == null:
+			var kind: String = b.get("kind", "star" if sim.mode == "three_body" or i == 0 else "planet")
+			node = celestial.make_body(b.name, float(b.radius)*2.0, kind == "star", int(b.get("uid", i)), kind)
+			object_root.add_child(node)
+		bodies_visual.append(node)
+		paths.append(old_paths.get(key, []))
+	focus_id = keys.find(follow)
+	selected_id = keys.find(selected_key)
+	if focus_id < 0 and not follow.is_empty():
+		orbital_closeup = false
+		solar_closeup = false
+		flight_start_us = -1
+		startup_flight = false
+	render_keys = keys
+	var colors: Array = []
+	for i in paths.size(): colors.append(trail_color(i))
+	trail_node.mesh = ribbon_mesh(paths, colors)
+
+func _reset_impacts() -> void:
+	for effect in impact_effects:
+		if is_instance_valid(effect.node):
+			effect.node.visible = false
+			effect.node.queue_free()
+	impact_effects.clear()
+	# A saved event log is history, not a new visible impact.
+	last_impact_id = int(sim.events.back().get("event_id", 0)) if sim != null and not sim.events.is_empty() else 0
+
+func _consume_impacts() -> void:
+	if sim.events.is_empty() or int(sim.events.back().get("event_id", 0)) <= last_impact_id: return
+	for event in sim.events:
+		var id := int(event.get("event_id", 0))
+		if id <= last_impact_id: continue
+		last_impact_id = id
+		var impact: String = event.get("type", "")
+		if impact not in ["merge", "fragment", "capture"] or not event.has("position"): continue
+		var flash := MeshInstance3D.new()
+		var radius := 0.12
+		for i in sim.bodies.size():
+			if sim.bodies[i].get("uid", -1) == event.get("survivor_uid", -2):
+				radius = maxf(radius, visual_radius(i))
+				break
+		var strength := clampf(1.0 + 0.06*log(1.0+float(event.get("impact_energy", 0.0))), 1.0, 2.0)
+		var quad := QuadMesh.new()
+		var span := maxf(radius*7.0, shown_distance*0.042) * strength
+		quad.size = Vector2.ONE * span
+		flash.mesh = quad
+		flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var m := ShaderMaterial.new()
+		m.shader = ImpactShader
+		m.set_shader_parameter("impact_kind", 1 if impact=="fragment" else (2 if impact=="capture" else 0))
+		m.set_shader_parameter("variant", float(id%97))
+		m.render_priority = 4
+		flash.material_override = m
+		add_child(flash)
+		flash.position = Simulation.vector(event.position)*5.0
+		if impact_effects.is_empty(): impact_clock=Time.get_ticks_usec()
+		impact_effects.append({"node":flash, "age":0.0, "event_id":id, "type":impact})
+		if impact_effects.size()>12:
+			var expired: Dictionary=impact_effects.pop_front()
+			expired.node.visible=false
+			expired.node.queue_free()
+
+func _update_impacts(now: int) -> void:
+	# Independent of sim speed / pause. Don't lose the entire flash to a single shader warm-up frame.
+	var elapsed := minf(0.12, float(now-impact_clock)/1000000.0)
+	impact_clock=now
+	for i in range(impact_effects.size()-1, -1, -1):
+		var effect: Dictionary=impact_effects[i]
+		effect.age += elapsed
+		var phase: float = effect.age/1.2
+		if phase >= 1.0:
+			effect.node.visible=false
+			effect.node.queue_free()
+			impact_effects.remove_at(i)
+		else:
+			effect.node.material_override.set_shader_parameter("phase",phase)
+
+func sync_sandbox_visuals() -> void:
+	update_visuals()
+
 func update_visuals() -> void:
 	grid_node.position.y = 0.065 if sim.mode == "rigid" else 0.0
 	if sim.mode in ["orbit", "three_body"]:
+		_sync_body_nodes()
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
 			bodies_visual[i].position = Simulation.vector(sim.bodies[i].p) * 5.0
-		if sim.mode == "orbit" and not sim.bodies.is_empty():
-			sun_light.position = bodies_visual[0].position
+		if sim.mode == "orbit":
+			sun_light.visible = is_instance_valid(celestial.primary_star)
+			if sun_light.visible: sun_light.position = celestial.primary_star.position
+			apply_overview_style(shown_overview_amount)
+			if focus_id >= 0:
+				# Resizing changes the disc, not the observer distance.
+				focus_radius = close_radius(focus_id)
+			_consume_impacts()
 	elif sim.mode == "lorenz":
 		for i in 2:
 			var s: Array = sim.chaos[i]
@@ -699,8 +835,10 @@ func apply_overview_style(amount: float) -> void:
 		environment.ambient_light_energy = lerpf(0.035, 0.18, amount)
 	if sim != null and sim.mode == "orbit":
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
-			var factor := lerpf(1.0, float(OVERVIEW_DISC_SCALE.get(sim.bodies[i].name, 2.0)), amount)
-			bodies_visual[i].scale = Vector3.ONE * factor
+			var base: float = bodies_visual[i].get_meta("mesh_radius")
+			var radius := close_radius(i)
+			var gallery_radius: float = sim.bodies[i].radius * 2.0 * float(OVERVIEW_DISC_SCALE.get(sim.bodies[i].name, 3.3))
+			bodies_visual[i].scale = Vector3.ONE * (lerpf(radius, gallery_radius, amount) / base)
 
 func update_camera() -> void:
 	var bearing := azimuth
@@ -741,6 +879,10 @@ func update_camera() -> void:
 		if elapsed >= seconds:
 			flight_start_us = -1
 			startup_flight = false
+	# Small local objects need a bounded near/far ratio: a sub-millimetric
+	# near plane with the overview far plane collapses the float frustum.
+	camera.near = clampf(shown_distance * 0.20, 0.000001, maxf(0.002, shown_distance/10000.0))
+	camera.far = minf(maxf(2500.0, shown_distance*3.0), camera.near*240000.0)
 	var a := shown_angles.x
 	var e := shown_angles.y
 	camera.position = shown_pivot + Vector3(sin(a) * cos(e), sin(e), cos(a) * cos(e)) * shown_distance
@@ -749,11 +891,11 @@ func update_camera() -> void:
 	camera.rotate_object_local(Vector3.RIGHT, shown_frame.y)
 	camera.rotate_object_local(Vector3.BACK, shown_frame.z)
 	apply_overview_style(gallery)
-	if gallery > 0.001 and not bodies_visual.is_empty():
-		var primary: Node3D = bodies_visual[0]
+	if gallery > 0.001 and is_instance_valid(celestial.primary_star):
+		var primary: Node3D = celestial.primary_star
 		var view_size := get_viewport().get_visible_rect().size
 		var screen_center := camera.unproject_position(primary.global_position)
-		var display_radius: float = sim.bodies[0].radius * primary.scale.x * 2.0
+		var display_radius: float = visual_radius(bodies_visual.find(primary))
 		var screen_edge := camera.unproject_position(primary.global_position + camera.global_basis.x * display_radius)
 		trail_material.set_shader_parameter("overview_star", Vector3(screen_center.x / view_size.x, screen_center.y / view_size.y, screen_edge.distance_to(screen_center) / view_size.x))
 	# Close celestial views are photographic, not path overlays. The real
@@ -794,7 +936,7 @@ func solar_rotate(delta: Vector2) -> void:
 
 func solar_zoom(multiplier: float) -> void:
 	interrupt_flight()
-	distance = clampf(distance * multiplier, focus_radius * 1.12 if focus_id >= 0 else 0.3, 600.0)
+	distance = clampf(distance * multiplier, focus_radius * 1.12 if focus_id >= 0 else 0.00001, 2.0e6)
 	update_camera()
 
 func handle_solar_navigation(event: InputEvent) -> bool:
@@ -906,7 +1048,7 @@ func pick(screen: Vector2) -> void:
 		if sim.mode in ["orbit", "three_body"]:
 			var v: Vector3 = items[i].position - origin
 			var along := v.dot(ray)
-			var r: float = sim.bodies[i].radius * 2.0 * items[i].scale.x
+			var r := visual_radius(i)
 			var chord2 := r * r - (v - ray * along).length_squared()
 			if chord2 >= 0.0 and along > 0.0:
 				var depth := along - sqrt(chord2)

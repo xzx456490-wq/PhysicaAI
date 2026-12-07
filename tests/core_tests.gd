@@ -17,7 +17,9 @@ func run() -> void:
 	sim.reset("orbit")
 	var e0: float = sim.energy()
 	var max_drift: float = 0.0
-	var initial: Array = sim.bodies[1].p.duplicate()
+	var initial: Array = []
+	# Compare consistently in heliocentric coordinates; the new barycentric preset has nonzero Sun position.
+	for k in 3: initial.append(sim.bodies[1].p[k] - sim.bodies[0].p[k])
 	for i in 10000:
 		sim.step(0.001)
 		max_drift = maxf(max_drift, abs((sim.energy() - e0) / e0))

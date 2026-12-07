@@ -56,6 +56,234 @@ func stage(tx: Dictionary, action: String) -> void:
 	if not app.drag_checkpoint_already_taken():
 		tx.before = app.capture_undo(action)
 
+# Solar sandbox quantities are defined in AU, Julian years and solar masses.
+# Display radius is a *separate*, intentionally exaggerated rendering quantity.
+const AU_KM := 149597870.7
+const SOLAR_KG := 1.98847e30
+const MIN_DRAW_SOLAR := 1e-4
+const MAX_DRAW_SOLAR := 10.0
+const PREVIEW_PAIR_WORK := 125000
+const PREVIEW_SUBSTEPS := 2500
+const MIN_MASS_SOLAR := 1e-16
+const MAX_MASS_SOLAR := 1e8
+const KINDS := ["star", "planet", "moon", "black_hole"]
+const DEFAULT_MASS := {"star": 1.0, "planet": 3.00349e-6, "moon": 3.6943e-8, "black_hole": 10.0}
+const DEFAULT_RADIUS_KM := {"star": 695700.0, "planet": 6371.0, "moon": 1737.4}
+const DEFAULT_DRAW := {"star": 0.24, "planet": 0.085, "moon": 0.035, "black_hole": 0.14}
+const LABELS := {"star": "恒星", "planet": "行星", "moon": "卫星", "black_hole": "黑洞"}
+const SIZE_PROPERTIES := ["radius_km", "physical_radius", "volume_factor", "volume_km3"]
+
+static func usable_name(label) -> bool:
+	if not label is String or label.is_empty() or label.length() > 48 or label != label.strip_edges():
+		return false
+	for i in label.length():
+		if label.unicode_at(i) < 32 or label.unicode_at(i) == 127:
+			return false
+	return true
+
+static func lookup_name(bodies: Array, label: String) -> int:
+	var found := -1
+	for i in bodies.size():
+		if str(bodies[i].name).nocasecmp_to(label) == 0:
+			if found >= 0: return -2 # Old user snapshots may contain duplicate names.
+			found = i
+	return found
+
+static func solar_index(bodies: Array, a: Dictionary) -> int:
+	if int(a.has("id")) + int(a.has("uid")) + int(a.has("name")) != 1: return -1
+	if a.has("name"):
+		return lookup_name(bodies, a.name) if usable_name(a.name) else -1
+	var stable: bool = a.has("uid")
+	var selector = a.uid if stable else a.id
+	if not number(selector, 0, 9007199254740991.0) or float(selector) != floor(float(selector)):
+		return -1
+	if not stable: return int(selector) if int(selector) < bodies.size() else -1
+	for i in bodies.size():
+		if int(bodies[i].get("uid", -1)) == int(selector): return i
+	return -1
+
+static func detail(body: Dictionary, id: int) -> Dictionary:
+	var r_au := float(body.get("physical_radius", 0.0))
+	var r_km := r_au * AU_KM
+	var vol := (4.0 * PI / 3.0) * pow(r_km, 3.0)
+	return {"id": id, "uid": body.get("uid", -1), "kind": body.get("kind", "planet"), "name": body.name,
+		"mass_solar": body.m, "radius_km": r_km, "physical_radius_au": r_au, "volume_km3": vol,
+		"density_kg_m3": float(body.m) * SOLAR_KG / (vol * 1e9) if vol > 0.0 else null,
+		"display_radius": body.radius, "position_au": body.p.duplicate(), "velocity_au_yr": body.v.duplicate()}
+
+func solar_spawn(a: Dictionary, tx: Dictionary) -> Dictionary:
+	var sim = app.sim
+	if sim.bodies.size() >= 64: return fail("当前桌面沙盒最多64个天体")
+	var kind = a.get("kind", "planet")
+	if not kind is String or kind not in KINDS or a.get("shape", "sphere") != "sphere": return fail("类型仅支持 star/planet/moon/black_hole，显示形状须为球体")
+	if not vector_ok(a.position, 1e5) or not vector_ok(a.velocity, 1e4): return fail("位置须为三分量 AU（各≤1e5），速度须为三分量 AU/年（各≤1e4），均须为有限数")
+	var mass = a.get("mass", DEFAULT_MASS[kind])
+	if not number(mass, MIN_MASS_SOLAR, MAX_MASS_SOLAR): return fail("质量须在 1e-16–1e8 太阳质量")
+	for b in sim.bodies:
+		if Simulation.distance64(a.position, b.p) < 1e-12: return fail("中心与现有天体完全重合；请选择不同位置")
+	var label = a.get("name", "")
+	if not a.has("name"):
+		var suffix: int = sim.bodies.size()
+		label = "%s %d" % [LABELS[kind], suffix]
+		while lookup_name(sim.bodies, label) != -1:
+			suffix += 1
+			label = "%s %d" % [LABELS[kind], suffix]
+	if not usable_name(label) or lookup_name(sim.bodies, label) != -1: return fail("名称须唯一、1–48字符且无首尾空格或控制符")
+	var draw = a.get("radius", DEFAULT_DRAW[kind])
+	if not number(draw, MIN_DRAW_SOLAR, MAX_DRAW_SOLAR): return fail("radius 是夸张显示半径，范围0.0001–10；真实半径请用radius_km")
+	var phys: float
+	if kind == "black_hole":
+		if a.has("radius_km"): return fail("黑洞的物理边界按非旋转史瓦西半径 2GM/c² 由质量确定，不可另设")
+		phys = sim.schwarzschild_radius_au(float(mass))
+	else:
+		var radius_km = a.get("radius_km", DEFAULT_RADIUS_KM[kind])
+		if not number(radius_km, 1e-6, 1e12): return fail("radius_km 须在 1e-6–1e12 千米")
+		phys = float(radius_km) / AU_KM
+	stage(tx, "spawn_object")
+	var body := Simulation.body(label, mass, a.position, a.velocity, draw)
+	body.merge({"kind": kind, "physical_radius": phys, "uid": sim.allocate_uid()}, true)
+	sim.bodies.append(body)
+	sim.topology_revision += 1
+	sim.rebaseline()
+	app.refresh_celestial_after_edit()
+	var object := detail(body, sim.bodies.size() - 1)
+	return {"ok": true, "id": object.id, "uid": object.uid, "name": label, "object": object}
+
+func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
+	var sim = app.sim
+	var id := solar_index(sim.bodies, a)
+	if id < 0: return fail("请选择一个有效且唯一的目标：name、稳定uid或当前id（三选一）；可先list_objects")
+	if not a.property is String: return fail("属性必须为字符串")
+	var prop: String = a.property
+	if prop not in SIZE_PROPERTIES and prop not in ["mass", "position", "velocity"]: return fail("未知天体属性")
+	var policy = a.get("mass_policy", "constant_density")
+	if not policy is String or policy not in ["constant_density", "constant_mass"] or (a.has("mass_policy") and prop not in SIZE_PROPERTIES):
+		return fail("mass_policy 仅用于尺寸修改，可选 constant_density / constant_mass")
+	var body: Dictionary = sim.bodies[id]
+	var before := detail(body, id)
+	var copy := body.duplicate(true)
+	var black_hole: bool = before.kind == "black_hole"
+	var requested_draw := float(body.radius)
+	if prop in ["position", "velocity"]:
+		if not vector_ok(a.value, 1e5 if prop == "position" else 1e4): return fail("位置/速度须为范围内的有限三元向量（AU / AU/年）")
+		if prop == "position":
+			for j in sim.bodies.size():
+				if j != id and Simulation.distance64(a.value, sim.bodies[j].p) < 1e-12: return fail("中心不能与另一物体完全重合")
+		copy["p" if prop == "position" else "v"] = a.value.duplicate()
+	elif prop == "mass":
+		if not number(a.value, MIN_MASS_SOLAR, MAX_MASS_SOLAR): return fail("质量须在 1e-16–1e8 太阳质量")
+		copy.m = float(a.value)
+		if black_hole:
+			copy.physical_radius = sim.schwarzschild_radius_au(copy.m)
+			requested_draw = float(body.radius) * copy.m / float(body.m)
+			copy.radius = clampf(requested_draw, MIN_DRAW_SOLAR, MAX_DRAW_SOLAR)
+	else:
+		if black_hole: return fail("黑洞仅可改质量；物理半径随 2GM/c² 自动变化，不能独立指定体积或半径")
+		var r0: float = before.physical_radius_au
+		if r0 <= 0.0: return fail("旧存档中此天体缺少可信物理半径，无法按比例推算；请重新添加或加载新版预设")
+		if not number(a.value, 1e-30, 1e60): return fail("尺寸或比例必须为有限正数")
+		var r: float
+		match prop:
+			"radius_km": r = float(a.value) / AU_KM
+			"physical_radius": r = float(a.value)
+			"volume_km3": r = pow(3.0 * float(a.value) / (4.0 * PI), 1.0 / 3.0) / AU_KM
+			_: r = r0 * pow(float(a.value), 1.0 / 3.0)
+		if not number(r * AU_KM, 1e-6, 1e12): return fail("结果半径超出沙盒范围（1e-6–1e12千米）；未修改")
+		var scale: float = r / r0
+		var new_m: float = float(body.m)
+		if policy == "constant_density": new_m *= float(a.value) if prop == "volume_factor" else pow(scale, 3.0)
+		if not number(new_m, MIN_MASS_SOLAR, MAX_MASS_SOLAR): return fail("按所选密度策略计算的质量超出 1e-16–1e8 太阳质量；未修改任何字段")
+		copy.physical_radius = r
+		copy.m = new_m
+		requested_draw = float(body.radius) * scale
+		copy.radius = clampf(requested_draw, MIN_DRAW_SOLAR, MAX_DRAW_SOLAR)
+	if copy != body:
+		stage(tx, "modify_property")
+		sim.bodies[id] = copy
+		sim.rebaseline()
+		app.refresh_celestial_after_edit()
+	return {"ok": true, "id": id, "uid": before.uid, "name": before.name, "property": prop, "value": a.value,
+		"mass_policy": policy if prop in SIZE_PROPERTIES else "not_applicable", "before": before, "after": detail(copy, id),
+		"display_scale_limited": float(copy.radius) != requested_draw, "requested_display_radius": requested_draw,
+		"display_note": "夸张显示比例已达渲染范围，但物理半径与质量仍按实际计算" if float(copy.radius) != requested_draw else "显示半径已按比例更新"}
+
+func solar_remove(a: Dictionary, tx: Dictionary) -> Dictionary:
+	var sim = app.sim
+	var id := solar_index(sim.bodies, a)
+	if id < 0: return fail("请选择现有天体的唯一name、uid或id")
+	if sim.bodies.size() <= 1: return fail("需保留至少一个天体作为可模拟场景，可先添加替代天体")
+	var removed := detail(sim.bodies[id], id)
+	stage(tx, "remove_object")
+	sim.bodies.remove_at(id)
+	sim.topology_revision += 1
+	sim.rebaseline()
+	app.refresh_celestial_after_edit()
+	return {"ok": true, "uid": removed.uid, "name": removed.name, "removed": removed, "remaining": sim.bodies.size(), "undoable": true}
+
+func solar_preview(a: Dictionary) -> Dictionary:
+	var days = a.get("duration_days")
+	if not number(days, 0.001, 365.25): return fail("预演时长须在 0.001–365.25 天")
+	var live = app.sim
+	var selector := a.duplicate()
+	selector.erase("duration_days")
+	selector.erase("reference_name")
+	var id := 0 if selector.is_empty() else solar_index(live.bodies, selector)
+	if id < 0: return fail("请用唯一name、uid或id指定预演目标")
+	var target: Dictionary = live.bodies[id]
+	var ref_id := -1
+	if a.has("reference_name"):
+		ref_id = solar_index(live.bodies, {"name": a.reference_name})
+		if ref_id < 0 or ref_id == id: return fail("参考天体须存在且与目标不同")
+	var ref_uid := int(live.bodies[ref_id].uid) if ref_id >= 0 else -1
+	var snapshot: Dictionary = live.snapshot()
+	snapshot.history = []
+	var copy := Simulation.new()
+	copy.restore(snapshot)
+	var from: float = copy.time
+	var duration := float(days) / 365.25
+	var start_uid: int = int(target.uid)
+	var last_event: int = int(copy.events.back().event_id) if not copy.events.is_empty() else 0
+	# Modest synchronous budget: return an explicitly PARTIAL preview on hard cases.
+	# Checking after each increment keeps the GUI responsive on ordinary systems.
+	var deadline := Time.get_ticks_msec() + 350
+	var reason := ""
+	var visits := 0
+	var steps_left := PREVIEW_SUBSTEPS
+	var pairs_left := PREVIEW_PAIR_WORK
+	for _chunk in 640:
+		var left := duration - (copy.time - from)
+		if left <= maxf(1e-13, duration * 1e-11): break
+		if Time.get_ticks_msec() >= deadline:
+			reason = "本次预演达到计算预算；只报告实际算到的区间"
+			break
+		var old_time: float = copy.time
+		var pairs := maxi(1, int(copy.bodies.size() * (copy.bodies.size() - 1) * 0.5))
+		copy.orbit_work_limit = mini(steps_left, int(float(pairs_left) / pairs))
+		if copy.orbit_work_limit <= 0:
+			reason = "达到实际数值子步或天体对计算预算；本次预演提前结束"
+			break
+		copy.step(minf(left, 0.001))
+		visits += 1
+		steps_left -= copy.last_orbit_work
+		pairs_left -= copy.last_orbit_work * pairs
+		if not copy.step_issue.is_empty() or copy.time <= old_time:
+			reason = copy.step_issue if not copy.step_issue.is_empty() else "积分没有继续推进"
+			break
+	var elapsed := maxf(0.0, copy.time - from)
+	var complete: bool = absf(duration - elapsed) <= maxf(1e-13, duration * 1e-11)
+	var idx := solar_index(copy.bodies, {"uid": start_uid})
+	var ri := solar_index(copy.bodies, {"uid": ref_uid}) if ref_uid >= 0 else -1
+	var new_events: Array = copy.events.filter(func(ev): return int(ev.event_id) > last_event)
+	var result := {"ok": true, "complete": complete, "requested_days": float(days), "calculated_days": elapsed * 365.25,
+		"uid": start_uid, "name": target.name, "start": detail(target, id), "end": detail(copy.bodies[idx], idx) if idx >= 0 else null,
+		"target_survives": idx >= 0, "events": new_events, "integration_chunks": visits, "orbital_substeps": PREVIEW_SUBSTEPS - steps_left, "upper_bound_pair_visits": PREVIEW_PAIR_WORK - pairs_left, "stop_reason": reason,
+		"note": "当前状态的独立副本；局限于实算时段、软化牛顿引力与合并/近似捕获模型，不证明长期稳定。"}
+	if ref_uid >= 0:
+		result.reference_name = live.bodies[ref_id].name
+		result.initial_distance_au = Simulation.distance64(target.p, live.bodies[ref_id].p)
+		result.final_distance_au = Simulation.distance64(copy.bodies[idx].p, copy.bodies[ri].p) if idx >= 0 and ri >= 0 else null
+	return result
+
 func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 	var sim = app.sim
 	match n:
@@ -104,7 +332,16 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 				sim.set(a.property, float(a.value))
 				sim.rebaseline()
 			return {"ok": true, "property": a.property, "value": a.value}
+		"preview_orbits":
+			return solar_preview(a)
+		"list_objects":
+			var objects: Array = []
+			for i in sim.bodies.size(): objects.append(detail(sim.bodies[i], i))
+			return {"ok": true, "objects": objects}
+		"remove_object":
+			return solar_remove(a, tx)
 		"spawn_object":
+			if app.solar_only: return solar_spawn(a, tx)
 			if not sim.mode in ["orbit", "three_body", "rigid"]:
 				return fail("当前实验不能添加物体")
 			if not vector_ok(a.position, 100.0) or not vector_ok(a.velocity, 100.0) or not number(a.mass, 1e-9, 100.0):
@@ -134,6 +371,7 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 			app.lab.rebuild_visuals()
 			return {"ok": true, "id": app.lab.rigids.size() - 1 if sim.mode == "rigid" else sim.bodies.size() - 1}
 		"modify_property":
+			if app.solar_only: return solar_edit(a, tx)
 			var count: int = app.lab.rigids.size() if sim.mode == "rigid" else sim.bodies.size()
 			if not sim.mode in ["rigid", "orbit", "three_body"] or not number(a.id, 0.0, count - 1) or float(a.id) != floor(float(a.id)):
 				return fail("物体编号无效")
@@ -179,6 +417,10 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 			app.lab.set_quality(a.level)
 			return {"ok": true, "quality": app.lab.quality, "driver": RenderingServer.get_current_rendering_driver_name()}
 		"focus_object":
+			if app.solar_only:
+				var i := solar_index(sim.bodies, a)
+				if i < 0 or not app.lab.focus_body(i): return fail("聚焦目标未找到；请用唯一name、uid或id")
+				return {"ok": true, "focused_object": i, "name": sim.bodies[i].name, "uid": sim.bodies[i].get("uid", -1)}
 			if not number(a.id, 0, sim.bodies.size() - 1) or float(a.id) != floor(float(a.id)) or not app.lab.focus_body(int(a.id)):
 				return fail("仅天体支持聚焦，编号必须有效")
 			return {"ok": true, "focused_object": int(a.id), "name": sim.bodies[int(a.id)].name}
@@ -261,10 +503,30 @@ static func compare_numeric_system(sim, duration: float, perturbation: float) ->
 	var timeline: Array = [{"elapsed": 0.0, "distance": initial}]
 	var intervals: int = mini(steps, COMPARISON_INTERVALS)
 	var next_mark: int = 1
+	var watch_uid = first.bodies[-1].get("uid") if sim.mode == "orbit" else null
+	var limit_ms := Time.get_ticks_msec() + 4000
+	var orbit_pairs_left := COMPARISON_PAIR_BUDGET
 	for index in range(1, steps + 1):
-		first.step(duration / steps)
-		second.step(duration / steps)
-		difference = comparison_distance(first, second)
+		if Time.get_ticks_msec() > limit_ms: return fail("对照计算超出实际时间预算，现场未改动；请缩短时长")
+		if sim.mode == "orbit":
+			for replica in [first, second]:
+				var pairs := maxi(1, int(replica.bodies.size() * (replica.bodies.size() - 1) * 0.5))
+				replica.orbit_work_limit = int(float(orbit_pairs_left) / pairs)
+				if replica.orbit_work_limit <= 0: return fail("实际天体对/子步计算量超限，停止对照；现场未改动")
+				replica.step(duration / steps)
+				orbit_pairs_left -= pairs * replica.last_orbit_work
+		else:
+			first.step(duration / steps)
+			second.step(duration / steps)
+		if sim.mode == "orbit":
+			if not first.step_issue.is_empty() or not second.step_issue.is_empty():
+				return fail("对照系统的近遇触发积分保护，未算完请求时段；现场未改动")
+			var i := solar_index(first.bodies, {"uid": watch_uid})
+			var j := solar_index(second.bodies, {"uid": watch_uid})
+			if mini(i, j) < 0: return fail("对照目标在积分中被并合/捕获，不再存在两条可比轨迹；现场未改动")
+			difference = Simulation.distance64(first.bodies[i].p, second.bodies[j].p)
+		else:
+			difference = comparison_distance(first, second)
 		if not is_finite(difference):
 			return fail("对照积分出现非有限结果，当前场景未改变")
 		var elapsed: float = duration * index / steps
@@ -311,11 +573,13 @@ static func definitions(solar_only: bool = true) -> Array:
 	]
 
 	if not solar_only: return tools
+	var selectors := {"id": {"type": "integer"}, "uid": {"type": "integer"}, "name": {"type": "string"}}
 	var descriptions := {
-		"create_experiment": "重置太阳系场景：太阳、地球、火星、木星、土星；会替换当前场景。",
-		"spawn_object": "添加天体；位置、速度、质量用天体仿真单位，半径用于显示。",
-		"modify_property": "按从0开始的天体编号修改质量、位置或速度。",
-		"configure_system": "设置牛顿引力常量 g_constant。",
+		"create_experiment": "恢复太阳、八大行星和月球预设，会替换当前场景。",
+		"spawn_object": "创建会参与相互引力的命名星体。position=AU，velocity=AU/年，mass=太阳质量；物理半径radius_km，radius仅为夸张显示尺寸。黑洞质量决定物理半径。省略质量及半径使用所选类型的预设值。",
+		"modify_property": "指定name、稳定uid或列表当前id三者之一。mass为太阳质量，position为AU，velocity为AU/年，radius_km为千米，physical_radius为AU，volume_km3为绝对体积，volume_factor为体积倍率。尺寸变化默认保持密度；明确要求质量不变才指定constant_mass。黑洞半径仅由质量决定。",
+		"focus_object": "指定name、稳定uid或当前id三选一，镜头聚焦并跟随该天体，不改变轨道。",
+		"configure_system": "设置仿真牛顿引力常量 g_constant。",
 		"get_experiment_data": "读取太阳系实测统计及最近30次采样。",
 		"show_chart": "在底栏聊天回复中显示实际采样。"
 	}
@@ -324,10 +588,25 @@ static func definitions(solar_only: bool = true) -> Array:
 		var fn: Dictionary = item.function
 		if fn.name == "set_gravity": continue
 		if descriptions.has(fn.name): fn.description = descriptions[fn.name]
-		if fn.name == "modify_property": fn.parameters.properties.property.enum = ["mass", "position", "velocity"]
-		if fn.name == "spawn_object": fn.parameters.properties.shape.enum = ["sphere"]
+		if fn.name == "modify_property":
+			fn.parameters.properties.merge(selectors)
+			fn.parameters.properties.property.enum = ["mass", "position", "velocity"] + SIZE_PROPERTIES
+			fn.parameters.properties.mass_policy = {"type": "string", "enum": ["constant_density", "constant_mass"]}
+			fn.parameters.required = ["property", "value"]
+		if fn.name == "spawn_object":
+			fn.parameters.properties.shape.enum = ["sphere"]
+			fn.parameters.properties.merge({"kind": {"type": "string", "enum": KINDS}, "name": {"type": "string"}, "radius_km": {"type": "number"}})
+			fn.parameters.required = ["position", "velocity"]
+		if fn.name == "focus_object":
+			fn.parameters.properties = selectors.duplicate(true)
+			fn.parameters.required = []
 		if fn.name == "configure_system": fn.parameters.properties.property.enum = ["g_constant"]
 		solar_tools.append(item)
+	var preview_args := selectors.duplicate(true)
+	preview_args.merge({"duration_days": {"type": "number"}, "reference_name": {"type": "string"}})
+	solar_tools.append(definition("preview_orbits", "复制现有场景进行限时数值积分，不改变当前实际场景；要用哪颗天体的轨迹或相对距离回答？指定目标name/uid/id及可选不同参考天体reference_name。报告实际时段、目标是否被吞并、初末距离，不能据此保证长期结果。", preview_args, ["duration_days"]))
+	solar_tools.append(definition("list_objects", "列出所有实际天体，包括稳定uid、当前id、名称、物理质量、体积、半径和速度；不会改变场景。", {}, []))
+	solar_tools.append(definition("remove_object", "删除指定的仿真天体（可撤销）；name、uid、id三选一，不涉及磁盘文件。", selectors, []))
 	return solar_tools
 
 static func definition(n: String, desc: String, properties: Dictionary, required: Array) -> Dictionary:

@@ -7,6 +7,8 @@ const Storage = preload("res://scripts/storage.gd")
 const AIClient = preload("res://scripts/ai_client.gd")
 const Chart = preload("res://scripts/chart.gd")
 const TITLES = {"orbit": "行星轨道", "three_body": "八字三体", "rigid": "刚体碰撞", "lorenz": "洛伦兹吸引子", "double_pendulum": "双摆"}
+const SOLAR_KINDS := {"恒星": "star", "行星": "planet", "卫星": "moon", "黑洞": "black_hole"}
+const SOLAR_KIND_LABELS := {"star": "恒星", "planet": "行星", "moon": "卫星", "black_hole": "黑洞"}
 var sim = Simulation.new()
 # The shipping product is solar-only. Existing tests can still exercise the archived engine.
 var solar_only := true
@@ -45,15 +47,19 @@ var last_status: String = ""
 var chart_embedded: bool = false
 # Private to this running experiment session: never serialised or sent to the model.
 const UNDO_LIMIT := 8
-const UNDO_LABELS := {"create_experiment": "创建或重置实验", "load_experiment": "载入实验", "spawn_object": "添加物体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
+const UNDO_LABELS := {"create_experiment": "创建或重置实验", "load_experiment": "载入实验", "spawn_object": "添加物体", "remove_object": "移除天体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
 var undo_stack: Array[Dictionary] = []
 var editing_drag := false
 var drag_recorded := false
 var saved_endpoint: String = ""
 var saved_model: String = ""
+var solar_size_phrase := RegEx.new()
+var last_solar_event_id: int = 0
+var last_solar_step_issue: String = ""
 
 func _ready() -> void:
 	if OS.is_debug_build() and "--desktop-smoke" in OS.get_cmdline_user_args(): solar_only = false
+	solar_size_phrase.compile("^把\\s*(.{1,48}?)\\s*(?:的)?(体积|半径)\\s*(?:缩小到|缩小为|缩到|缩至|调整为|改成|改为|设为|变为)\\s*([0-9.+eE/％%－−-]+)\\s*(倍|公里|千米|km)?[。！!]?$")
 	router = Router.new(self)
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--data-dir="):
@@ -83,7 +89,8 @@ func _ready() -> void:
 		add_child(test)
 
 func default_placeholder() -> String:
-	return "向 Physica 描述你的实验…   /帮助" if not awaiting_key else "输入密钥后回车 · 仅保存在内存 · Esc 取消"
+	if awaiting_key: return "输入密钥后回车 · 仅保存在内存 · Esc 取消"
+	return "描述实验…   /天体 · /帮助" if solar_only else "向 Physica 描述你的实验…   /帮助"
 
 func build_ui() -> void:
 	var font = SystemFont.new()
@@ -369,11 +376,18 @@ func create_experiment(which: String) -> void:
 	sim.rebaseline()
 	lab.freeze_rigids(sim.paused)
 	selected_id = -1
+	reset_solar_notices()
 	sample_clock = 0.0
 	chart.queue_redraw()
 
 func drag_checkpoint_already_taken() -> bool:
 	return editing_drag and drag_recorded
+
+func refresh_celestial_after_edit() -> void:
+	# Lab migrates camera, selected body and sampled trails by UID, not list index.
+	lab.update_visuals()
+	selected_id = lab.selected_id
+	if chart_embedded: chart.queue_redraw()
 
 func capture_undo(action: String) -> Dictionary:
 	# Whitelist model + presentation state, NOT request payloads, transcript, config or credentials.
@@ -431,6 +445,7 @@ func undo_last() -> Dictionary:
 	lab.restore_view(entry.view)
 	selected_id = entry.selected
 	lab.selected_id = selected_id
+	reset_solar_notices()
 	lab.dragging = false
 	drag_recorded = false
 	sample_clock = entry.sample_clock
@@ -449,24 +464,34 @@ func run_tool(n: String, args: Dictionary, announce: bool = true) -> Dictionary:
 	return result
 
 func show_result(n: String, result: Dictionary) -> void:
-	var labels = {"create_experiment": "创建实验", "set_paused": "仿真状态", "set_time_scale": "时间倍率", "set_gravity": "重力设置", "spawn_object": "添加物体", "modify_property": "修改物体", "get_scene_state": "读取现场", "get_experiment_data": "读取测量", "show_chart": "实时图表", "focus_object": "镜头聚焦", "set_quality": "切换画质", "generate_report": "导出报告", "compare_experiments": "对照积分", "configure_system": "参数设置"}
+	var labels = {"create_experiment": "创建实验", "set_paused": "仿真状态", "set_time_scale": "时间倍率", "set_gravity": "重力设置", "spawn_object": "添加物体", "remove_object": "移除天体", "list_objects": "天体清单", "modify_property": "修改物体", "get_scene_state": "读取现场", "get_experiment_data": "读取测量", "show_chart": "实时图表", "focus_object": "镜头聚焦", "set_quality": "切换画质", "generate_report": "导出报告", "compare_experiments": "对照积分", "preview_orbits": "沙盒预演", "configure_system": "参数设置"}
 	last_status = ("已执行 · " if result.get("ok", false) else "已拒绝 · ") + str(labels.get(n, n))
 	if result.get("ok", false) and n == "show_chart":
 		return # 图像和真实采样说明已由该工具直接写入流内。
-	log_message(last_status, summarize(result))
+	log_message(last_status, summarize(result, n))
 
-func summarize(result: Dictionary) -> String:
+func summarize(result: Dictionary, tool: String = "") -> String:
 	if not result.get("ok", false):
 		return str(result.get("error", "操作失败"))
 	if result.has("data"):
 		var d: Dictionary = result.data
 		var rows: Array = d.last_samples
 		var sample_range: String = "尚无采样" if rows.is_empty() else "最近 %d 条：t=%.3f 至 %.3f" % [rows.size(), rows[0].time, rows[-1].time]
-		return "%s  ·  t=%.3f\n%s\n能量 %s  ·  最大速度 %s  ·  %s %s\n共采集 %d 条；%s。" % [TITLES.get(d.mode, d.mode), d.time, d.units, "不适用" if d.energy == null else Chart.short_number(d.energy), Chart.short_number(d.max_speed), distance_label(d.mode), Chart.short_number(d.distance), d.total_samples, sample_range]
+		var distance := "%s %s" % [distance_label(d.mode), Chart.short_number(d.distance)]
+		if d.mode == "orbit" and sim.bodies.size() < 2: distance = "天体间距：不适用（少于两个天体）"
+		return "%s  ·  t=%.3f\n%s\n能量 %s  ·  最大速度 %s  ·  %s\n共采集 %d 条；%s。" % [TITLES.get(d.mode, d.mode), d.time, d.units, "不适用" if d.energy == null else Chart.short_number(d.energy), Chart.short_number(d.max_speed), distance, d.total_samples, sample_range]
 	if result.has("paused"): return "仿真已暂停。" if result.paused else "仿真已继续。"
 	if result.has("scale"): return "当前倍率 %s×。" % result.scale
 	if result.has("gravity"): return "当前重力 %s m/s²。" % result.gravity
 	if result.has("focused_object"): return "镜头目标：%s。" % result.name
+	if tool == "list_objects": return summarize_solar_list(result.get("objects", []))
+	if tool == "preview_orbits": return summarize_solar_preview(result)
+	if tool == "modify_property" and result.get("property", "") in ["volume_factor", "volume_km3", "radius_km", "physical_radius"] and result.has("before") and result.has("after"):
+		return summarize_solar_resize(result)
+	if tool == "spawn_object" or tool == "remove_object":
+		var body: Dictionary = result.get("object", result.get("removed", {}))
+		if not body.is_empty():
+			return "%s%s\n可用 /撤销 恢复到操作前。" % ["已添加 " if tool == "spawn_object" else "已移除 ", solar_object_line(body)]
 	if result.has("mode") and result.has("objects"):
 		return "当前实验：%s。" % TITLES.get(result.mode, result.mode)
 	if result.has("id") and result.has("property"):
@@ -477,6 +502,36 @@ func summarize(result: Dictionary) -> String:
 	if result.has("final_position_difference"):
 		return "从 t=%.3f 起对照积分 %s %s，共 %d 步。\n初始分离 %s，末态 %s，峰值 %s %s（经过 %s %s）。本次对照未改动现场。" % [result.start_time, result.duration, result.time_unit, result.integration_steps, Chart.short_number(result.initial_position_difference), Chart.short_number(result.final_position_difference), Chart.short_number(result.peak_position_difference), result.distance_unit, result.peak_elapsed, result.time_unit]
 	return JSON.stringify(result, "  ").left(5000)
+
+static func solar_scalar(value: float) -> String:
+	if value == 0.0 or absf(value) >= 0.001 and absf(value) < 1.0e8:
+		return String.num(value, 6)
+	return String.num_scientific(value)
+
+func solar_object_line(body: Dictionary) -> String:
+	return "#%d  %s · %s · %s 太阳质量 · 半径 %s km" % [body.id, body.name, SOLAR_KIND_LABELS.get(body.kind, body.kind), solar_scalar(body.mass_solar), solar_scalar(body.radius_km)]
+
+func summarize_solar_list(objects: Array) -> String:
+	if objects.is_empty(): return "当前没有天体。输入 /添加 放入测试天体。"
+	var lines := PackedStringArray(["%d 个天体（当前编号、类型、质量、物理半径）。" % objects.size()])
+	for body in objects: lines.append(solar_object_line(body))
+	lines.append("可输入 /聚焦 月球 或 /体积 太阳 1/10。天体增删或合并后，编号可能调整。")
+	return "\n".join(lines)
+
+func summarize_solar_resize(result: Dictionary) -> String:
+	var before: Dictionary = result.before
+	var after: Dictionary = result.after
+	var ratio: float = after.radius_km / before.radius_km
+	var status := "保持质量，密度随尺寸变化。" if result.get("mass_policy") == "constant_mass" else "保持密度，质量和引力按新尺寸更新。"
+	return "%s · 体积 ×%s，半径 ×%s\n物理半径 %s → %s km\n质量 %s → %s 太阳质量\n%s%s" % [after.name, solar_scalar(ratio * ratio * ratio), solar_scalar(ratio), solar_scalar(before.radius_km), solar_scalar(after.radius_km), solar_scalar(before.mass_solar), solar_scalar(after.mass_solar), status, "当前已暂停，/继续 后按新数值计算。" if sim.paused else "仿真继续运行。"]
+
+func summarize_solar_preview(result: Dictionary) -> String:
+	var distances := ""
+	if result.get("initial_distance_au") != null:
+		distances = "\n距离：%s → %s AU。" % [solar_scalar(result.initial_distance_au), solar_scalar(result.final_distance_au) if result.get("final_distance_au") != null else "不适用，天体或参照已消失"]
+	var stop: String = "\n停止原因：%s" % result.stop_reason if not result.get("stop_reason", "").is_empty() else ""
+	var label: String = "%s 相对 %s" % [result.name, result.reference_name] if result.has("reference_name") else str(result.name)
+	return "%s：实际计算 %s / %s 天（%s）。%s\n检测到 %d 个碰撞事件。%s\n这是当前模型的有限时长推演，现场未改变，不是长期天文预报。" % [label, solar_scalar(result.calculated_days), solar_scalar(result.requested_days), "完成" if result.complete else "提前停止", distances, result.events.size(), stop]
 
 func submit_chat(raw: String) -> void:
 	var text: String = raw.strip_edges()
@@ -495,22 +550,25 @@ func submit_chat(raw: String) -> void:
 		local_command(text)
 	elif ai.busy:
 		log_message("Physica", "模型仍在处理，可输入 /取消；已执行的工具操作会保留。")
+	elif solar_only and try_solar_size_phrase(text):
+		pass # A narrowly recognized local command. Do not send it or charge for it.
 	elif ai.endpoint.is_empty() or ai.model.is_empty():
-		log_message("Physica", "当前离线，尚未连接大模型。输入 /帮助 查看离线命令；例如 /总览 或 /聚焦 土星。连接方式：/连接 完整接口地址 模型ID，然后 /密钥。")
+		log_message("Physica", "当前是本地模式。可直接输入 /天体、/聚焦 月球 或 /体积 太阳 1/10。更多见 /帮助；其他自然语言可在左下角齿轮配置模型后使用。" if solar_only else "当前离线，尚未连接大模型。输入 /帮助 查看离线命令。")
 	else:
 		prompt_box.placeholder_text = "模型正在思考 / 调用实际实验工具…   /取消"
 		ai.send_prompt(text)
 
 func local_command(text: String) -> void:
-	var parts: PackedStringArray = text.split(" ", false)
+	var parts: PackedStringArray = text.replace("\t", " ").replace("　", " ").split(" ", false)
+	if parts.is_empty(): return
 	var command: String = parts[0]
-	if ai.busy and not command in ["/取消", "/帮助", "/数据"]:
+	if ai.busy and not command in ["/取消", "/帮助", "/数据", "/天体"]:
 		log_message("Physica", "请先 /取消 当前模型请求，再执行其他本地操作。")
 		return
 	match command:
 		"/帮助":
 			if solar_only:
-				log_message("太阳系操作", "单击选中，双击或 F 飞近；拖动旋转；Shift＋拖动、中键或双指滚动事件平移，并退出跟随。滚轮或捏合缩放。H 或 /总览 回到太阳系；Esc 先退出聊天，聊天收起时退出跟随。Alt＋拖动仅在暂停后编辑天体位置。\n/实验 太阳系  /暂停  /继续  /重置  /撤销  /速度 0.1–4\n/聚焦 天体名  /近轨 黄昏  /日缘  /解锁  /图表 能量|速度|距离  /添加  /数据\n/画质 节能|高|超高  /对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整接口地址 模型ID  /密钥  /清除密钥  /取消")
+				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n/天体 显示清单  ·  /聚焦 月球  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/预演 地球 90 太阳：复制当前场景计算，不改现场。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
 				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
@@ -540,7 +598,29 @@ func local_command(text: String) -> void:
 				run_tool("configure_system", {"property": parts[1], "value": parts[2].to_float()})
 			else:
 				log_message("Physica", "用法：/参数 sigma|rho|beta|g_constant 数值")
-		"/添加": add_test_body()
+		"/添加":
+			if parts.size() == 1:
+				add_test_body()
+			elif solar_only:
+				spawn_named_body(parts)
+			else:
+				log_message("Physica", "用法：/添加")
+		"/天体":
+			if solar_only: run_tool("list_objects", {})
+		"/体积", "/半径":
+			if solar_only: resize_named_body(parts)
+		"/移除":
+			if not solar_only: return
+			if parts.size() > 1:
+				run_tool("remove_object", solar_target(" ".join(parts.slice(1))))
+			else:
+				log_message("Physica", "用法：/移除 天体名或编号；可用 /撤销 恢复。")
+		"/预演":
+			if not solar_only: return
+			if parts.size() != 4 or not parts[2].is_valid_float() or not is_finite(parts[2].to_float()):
+				log_message("Physica", "用法：/预演 天体名 天数 参照天体名，例如 /预演 地球 90 太阳。")
+			else:
+				run_tool("preview_orbits", {"name": parts[1], "duration_days": parts[2].to_float(), "reference_name": parts[3]})
 		"/数据": show_result("get_experiment_data", router.execute("get_experiment_data"))
 		"/图表":
 			var metric: String = parts[1] if parts.size() > 1 else "能量"
@@ -551,14 +631,16 @@ func local_command(text: String) -> void:
 			else:
 				log_message("Physica", "用法：/画质 节能|高|超高")
 		"/聚焦":
-			if parts.size() == 2 and parts[1] == "太阳边缘":
+			if parts.size() == 2 and parts[1] == "太阳边缘" and (not solar_only or not solar_has_name(parts[1])):
 				show_solar_limb()
+			elif solar_only and parts.size() > 1:
+				run_tool("focus_object", solar_target(" ".join(parts.slice(1))))
 			elif parts.size() == 2:
 				var id: int = parts[1].to_int() if parts[1].is_valid_int() else -1
 				for i in sim.bodies.size():
 					if sim.bodies[i].name == parts[1]: id = i
 				run_tool("focus_object", {"id": id})
-			else: log_message("Physica", "用法：/聚焦 地球|太阳|火星|木星|土星 或物体编号")
+			else: log_message("Physica", "用法：/聚焦 天体名或编号，例如 /聚焦 月球。")
 		"/近轨":
 			var dusk: bool = parts.size() == 2 and parts[1] == "黄昏"
 			if parts.size() == 2 and parts[1] == "太阳":
@@ -630,6 +712,82 @@ func local_command(text: String) -> void:
 func show_solar_limb() -> void:
 	log_message("镜头", "太阳临边视角。输入 /总览 可拉远。" if lab.solar_limb() else "当前实验没有可观察的太阳。")
 
+func solar_has_name(label: String) -> bool:
+	for body in sim.bodies:
+		if str(body.name).nocasecmp_to(label) == 0: return true
+	return false
+
+func solar_target(name_or_index: String) -> Dictionary:
+	if solar_has_name(name_or_index): return {"name": name_or_index}
+	var index := name_or_index.trim_prefix("#")
+	return {"id": index.to_int()} if index.is_valid_int() else {"name": name_or_index}
+
+# Exact local size commands accept decimal, fraction and percentage forms.
+static func solar_quantity(raw: String) -> float:
+	var value := raw.replace("－", "-").replace("−", "-").replace("％", "%")
+	var percent := value.ends_with("%")
+	if percent: value = value.trim_suffix("%")
+	var parts := value.split("/")
+	if parts.size() > 2 or not parts[0].is_valid_float(): return NAN
+	var number := parts[0].to_float()
+	if parts.size() == 2:
+		if not parts[1].is_valid_float(): return NAN
+		var denominator := parts[1].to_float()
+		if not is_finite(denominator) or denominator == 0.0: return NAN
+		number /= denominator
+	return number * 0.01 if percent else number
+
+func try_solar_size_phrase(text: String) -> bool:
+	var phrase := solar_size_phrase.search(text)
+	if phrase == null: return false
+	var volume := phrase.get_string(2) == "体积"
+	var unit := phrase.get_string(4)
+	if (volume and not unit in ["", "倍"]) or (not volume and not unit in ["公里", "千米", "km"]): return false
+	var parts := PackedStringArray(["/体积" if volume else "/半径", phrase.get_string(1).strip_edges(), phrase.get_string(3)])
+	resize_named_body(parts)
+	return true
+
+func resize_named_body(parts: PackedStringArray) -> void:
+	var volume := parts[0] == "/体积"
+	var keep_mass := parts.size() > 3 and parts[-1] == "保质量"
+	var end := parts.size() - (1 if keep_mass else 0)
+	var value := solar_quantity(parts[end - 1]) if end >= 3 else NAN
+	if not is_finite(value) or value <= 0.0 or (not volume and (parts[end - 1].contains("%") or parts[end - 1].contains("％"))):
+		log_message("Physica", "用法：/体积 天体名 正数倍（如 /体积 太阳 1/10）" if volume else "用法：/半径 天体名 公里数（如 /半径 地球 6000）")
+		return
+	var args := solar_target(" ".join(parts.slice(1, end - 1)))
+	args["property"] = "volume_factor" if volume else "radius_km"
+	args["value"] = value
+	if keep_mass: args["mass_policy"] = "constant_mass"
+	run_tool("modify_property", args)
+
+func spawn_named_body(parts: PackedStringArray) -> void:
+	if not parts.size() in [3, 10, 11]:
+		log_message("Physica", "用法：/添加 类别 名称，或 /添加 类别 名称 质量 x y z vx vy vz [半径公里]。类别：恒星、行星、卫星、黑洞。质量用太阳质量，位置用 AU，速度用 AU/年，名称不含空格。仅输入 /添加 可放入测试天体。")
+		return
+	var args := {"kind": SOLAR_KINDS.get(parts[1], parts[1].to_lower()), "name": parts[2]}
+	if parts.size() == 3:
+		args.merge(default_solar_spawn())
+		run_tool("spawn_object", args)
+		return
+	var values: Array[float] = []
+	for i in range(3, parts.size()):
+		if not parts[i].is_valid_float() or not is_finite(parts[i].to_float()):
+			log_message("Physica", "质量、坐标、速度和半径需使用有限数值（支持 3e-6 这样的写法）。")
+			return
+		values.append(parts[i].to_float())
+	args.merge({"mass": values[0], "position": [values[1], values[2], values[3]], "velocity": [values[4], values[5], values[6]]})
+	if values.size() == 8: args["radius_km"] = values[7]
+	run_tool("spawn_object", args)
+
+func default_solar_spawn() -> Dictionary:
+	var primary: Dictionary = sim.bodies[0]
+	for body in sim.bodies:
+		if body.m > primary.m: primary = body
+	var distance: float = 2.0 + sim.bodies.size() * 0.12
+	return {"position": [primary.p[0] + distance, primary.p[1], primary.p[2]],
+		"velocity": [primary.v[0], primary.v[1], primary.v[2] + sqrt(sim.g_constant * primary.m / distance)]}
+
 static func valid_save_name(text: String) -> bool:
 	var regex = RegEx.new()
 	regex.compile("^[A-Za-z0-9_\\-\\x{4e00}-\\x{9fff}]{1,48}$")
@@ -639,13 +797,18 @@ func add_test_body() -> void:
 	var args: Dictionary
 	if sim.mode == "rigid":
 		args = {"position": [0.0, 6.0 + lab.rigids.size() * 0.25, 1.0], "velocity": [0.5, 0.0, 0.0], "mass": 1.0, "radius": 0.3}
+	elif solar_only:
+		args = default_solar_spawn()
+		args.merge({"mass": 1e-6, "radius": 0.05})
 	else:
 		var r: float = 2.0 + sim.bodies.size() * 0.12
 		args = {"position": [r, 0.0, 0.0], "velocity": [0.0, 0.0, sqrt(sim.g_constant / r)], "mass": 1e-6, "radius": 0.05}
 	run_tool("spawn_object", args)
 
-func distance_label(mode: String) -> String:
-	return {"orbit": "日地距离", "three_body": "天体 0–1 距离", "lorenz": "双轨迹分离", "double_pendulum": "两摆端分离", "rigid": "刚体 0–1 距离"}.get(mode, "距离")
+func distance_label(mode: String, current_names: bool = true) -> String:
+	if mode == "orbit" and current_names and sim.bodies.size() > 1:
+		return "%s–%s 间距" % [sim.bodies[0].name, sim.bodies[1].name]
+	return {"orbit": "前两天体间距", "three_body": "天体 0–1 距离", "lorenz": "双轨迹分离", "double_pendulum": "两摆端分离", "rigid": "刚体 0–1 距离"}.get(mode, "距离")
 
 func retire_live_chart() -> void:
 	# 按段移走旧图像；文字回复保留。旧的时间/单位说明不能挂上新实验曲线。
@@ -658,7 +821,7 @@ func retire_live_chart() -> void:
 func show_live_chart(metric: String) -> void:
 	retire_live_chart()
 	chart.metric = {"energy": "signal", "speed": "speed", "distance": "distance"}.get(metric, "signal")
-	var label: String = {"energy": "Lorenz x(t)" if sim.mode == "lorenz" else "机械能", "speed": "最大速度", "distance": distance_label(sim.mode)}[metric]
+	var label: String = {"energy": "Lorenz x(t)" if sim.mode == "lorenz" else "机械能", "speed": "最大速度", "distance": distance_label(sim.mode, false)}[metric]
 	log_message("实时图表 · " + label, "%s  ·  %s\n随实际采样更新；切换实验或图表时收起旧曲线。" % [TITLES[sim.mode], sim.units()])
 	chart_embedded = true
 	chart_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
@@ -673,6 +836,10 @@ func _physics_process(dt: float) -> void:
 	sim.step(dt)
 	lab.capture_rigids()
 	lab.update_visuals()
+	if solar_only:
+		selected_id = lab.selected_id  # Lab remaps the camera and selection by stable UID.
+		publish_solar_notices()
+		if sim.paused: return   # A guarded step cannot be recorded as a normal sample.
 	lab.record_trails()
 	sample_clock += dt
 	if sample_clock >= 0.1:
@@ -683,6 +850,25 @@ func _physics_process(dt: float) -> void:
 		sim.paused = true
 		lab.freeze_rigids(true)
 		log_message("Physica", "数值超出稳定范围，仿真已停止；请重置或调整参数。")
+
+func reset_solar_notices() -> void:
+	if not solar_only: return
+	last_solar_event_id = 0 if sim.events.is_empty() else int(sim.events[-1].event_id)
+	last_solar_step_issue = sim.step_issue
+
+func publish_solar_notices() -> void:
+	var entries := PackedStringArray()
+	for event in sim.events:
+		var event_id: int = event.event_id
+		if event_id <= last_solar_event_id: continue
+		last_solar_event_id = event_id
+		var note: String = {"capture": "%s 捕获 %s", "fragment": "%s 与 %s 碰撞并碎裂", "merge": "%s 与 %s 碰撞并合并"}.get(event.type, "%s 与 %s 发生接触")
+		entries.append((note % [event.survivor, event.removed]) + "（t = %s 年）" % solar_scalar(event.time))
+	if not entries.is_empty(): log_message("仿真事件", "\n".join(entries))
+	var issue: String = sim.step_issue
+	if not issue.is_empty() and issue != last_solar_step_issue:
+		log_message("仿真已暂停", issue)
+	last_solar_step_issue = issue
 
 func _process(_dt: float) -> void:
 	if not ready_done: return
@@ -697,7 +883,7 @@ func _process(_dt: float) -> void:
 func refresh_chat_actions() -> void:
 	var arrival: bool = lab.startup_flight and lab.flight_start_us >= 0
 	var state: String = "%s|%s|%s|%s|%s|%s" % [sim.paused, ai.busy, not ai.endpoint.is_empty() and not ai.model.is_empty(), awaiting_key, undo_stack.is_empty(), arrival]
-	if solar_only: state += "|%d|%s" % [lab.focus_id, lab.overview_composed]
+	if solar_only: state += "|%d|%s|%d" % [lab.focus_id, lab.overview_composed, sim.topology_revision]
 	if state == previous_action_state: return
 	previous_action_state = state
 	settings_button.disabled = ai.busy or awaiting_key
@@ -714,6 +900,7 @@ func refresh_chat_actions() -> void:
 		add_chat_link("取消等待", "/取消")
 	else:
 		add_chat_link("继续仿真" if sim.paused else "暂停仿真", "/继续" if sim.paused else "/暂停")
+		if solar_only: add_chat_link("天体清单", "/天体")
 		add_chat_link("距离曲线", "/图表 距离")
 		if not undo_stack.is_empty(): add_chat_link("撤销一步", "/撤销")
 	add_chat_link("查看数据", "/数据")
@@ -728,7 +915,7 @@ func add_chat_link(label: String, command: String) -> void:
 	actions.add_text("     ")
 
 func _on_chat_action(command) -> void:
-	if awaiting_key or not command in ["/继续", "/暂停", "/图表 距离", "/数据", "/帮助", "/取消", "/撤销"]: return
+	if awaiting_key or not command in ["/继续", "/暂停", "/天体", "/图表 距离", "/数据", "/帮助", "/取消", "/撤销"]: return
 	local_command(command)
 	last_message_ms = Time.get_ticks_msec()
 
@@ -785,7 +972,7 @@ func log_message(who: String, text: String) -> void:
 	transcript.add_text(ai.scrub(who))
 	transcript.pop()
 	transcript.add_text("   " + ai.scrub(text) + "\n\n")
-	transcript.show()
+	if settings_form == null: transcript.show()
 	last_message_ms = Time.get_ticks_msec()
 
 func persist_api_endpoint(endpoint: String, model_id: String) -> Error:
@@ -818,6 +1005,7 @@ func load_experiment(path: String) -> Dictionary:
 	var before: Dictionary = capture_undo("load_experiment")
 	create_experiment(result.data.mode)
 	sim.restore(result.data)
+	reset_solar_notices()
 	Engine.time_scale = sim.time_scale
 	if sim.mode == "rigid": lab.restore_rigids(sim.rigid_state.duplicate(true))
 	else: lab.rebuild_visuals()
