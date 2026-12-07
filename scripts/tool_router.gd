@@ -27,6 +27,8 @@ static func parse_json(value: String):
 func execute(tool_name: String, a = {}) -> Dictionary:
 	if not a is Dictionary:
 		return fail("参数必须是 JSON 对象")
+	if app.solar_only and app.get("placement_draft") != null and not app.placement_draft.is_empty() and tool_name in ["spawn_object","remove_object","modify_property","create_experiment","configure_system","set_paused","set_time_scale"]:
+		return fail("现场有待确认草案。先由用户确认放置或取消，不能直接修改。")
 	var schemas: Array = definitions(app.solar_only)
 	var schema: Dictionary = {}
 	for item in schemas:
@@ -342,6 +344,8 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 				sim.set(a.property, float(a.value))
 				sim.rebaseline()
 			return {"ok": true, "property": a.property, "value": a.value}
+		"propose_placement":
+			return app.propose_placement(a)
 		"preview_orbits":
 			return solar_preview(a)
 		"list_objects":
@@ -420,7 +424,10 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 			app.lab.capture_rigids()
 			var out: Dictionary = sim.snapshot()
 			out.erase("history")
-			return {"ok": true, "state": out, "selected_object": app.selected_id, "scene_time_unit": scene_time_unit(sim.mode)}
+			var info := {"ok": true, "state": out, "selected_object": app.selected_id, "scene_time_unit": scene_time_unit(sim.mode)}
+			if app.solar_only and app.selected_id >= 0 and app.selected_id < sim.bodies.size():
+				info["selected_target"] = {"uid":sim.bodies[app.selected_id].uid,"name":sim.bodies[app.selected_id].name}
+			return info
 		"set_quality":
 			if not a.level is String or not a.level in ["eco", "high", "ultra"]:
 				return fail("画质仅支持 eco / high / ultra")
@@ -643,6 +650,7 @@ static func definitions(solar_only: bool = true) -> Array:
 			fn.parameters.required = []
 		if fn.name == "configure_system": fn.parameters.properties.property.enum = ["g_constant"]
 		solar_tools.append(item)
+	solar_tools.append(definition("propose_placement","试放一个月球质量和半径的候选天体；只计算并显示物理副本，不提交。target_name / target_uid 选一，或使用用户已选目标；mode 为撞向/擦过/绕行。确认必须由用户在底栏单独输入。",{"target_name":{"type":"string"},"target_uid":{"type":"integer"},"mode":{"type":"string","enum":["impact","flyby","orbit"]},"name":{"type":"string"},"duration_days":{"type":"number","minimum":0.01,"maximum":30}},["mode"]))
 	var preview_args := selectors.duplicate(true)
 	preview_args.merge({"duration_days": {
 		"type": "number", "minimum": PREVIEW_MIN_DAYS, "maximum": PREVIEW_MAX_DAYS,

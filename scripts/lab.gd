@@ -239,11 +239,44 @@ func _earth_moon_scale(ids: Vector2i) -> float:
 func _uses_earth_moon_radius(id: int, ids: Vector2i) -> bool:
 	return (id == ids.x or id == ids.y) and float(sim.bodies[id].get("physical_radius", 0.0)) > 0.0
 
+# The forecast uses a physical surface for its target, not the enlarged
+# photo-mode disk. For Earth/Moon keep both members at the same scale.
+func placement_physical_disc(id: int, ids: Vector2i) -> bool:
+	if id < 0 or id >= sim.bodies.size() or float(sim.bodies[id].get("physical_radius", 0.0)) <= 0.0: return false
+	var preview := get_node_or_null("DraftRelativeTrajectory")
+	if preview == null: return false
+	var uid := int(preview.get("target_uid"))
+	if int(sim.bodies[id].uid) == uid: return true
+	return (id == ids.x or id == ids.y) and ((ids.x >= 0 and int(sim.bodies[ids.x].uid) == uid) or (ids.y >= 0 and int(sim.bodies[ids.y].uid) == uid))
+
+# New moons are placed much closer than the distant showcase scales. Limit
+# both discs of a nearby pair so scenic enlargement cannot fake penetration.
+# The physical radius is always the floor; an actual impact is not hidden.
+func placement_moon_safe_radius(id: int, ids: Vector2i, wanted: float) -> float:
+	var b: Dictionary = sim.bodies[id]
+	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
+	if physical <= 0.0: return wanted
+	var is_added_moon: bool = b.get("kind") == "moon" and id != ids.y
+	var clamped := minf(wanted, physical * EARTH_MOON_DRAW_SCALE) if is_added_moon else wanted
+	for j in sim.bodies.size():
+		if j == id: continue
+		var other: Dictionary = sim.bodies[j]
+		var is_other_moon: bool = other.get("kind") == "moon" and j != ids.y
+		if not is_added_moon and not is_other_moon: continue
+		var sep := Simulation.distance64(b.p, other.p) * WORLD_PER_AU
+		var other_physical := float(other.get("physical_radius", 0.0)) * WORLD_PER_AU
+		# Choose the smaller of a symmetric share and space left by the other's true disc.
+		clamped = minf(clamped, maxf(physical, minf(sep * 0.44, sep * 0.96 - other_physical)))
+	return clamped
+
 func close_radius(id: int) -> float:
 	var ids := _earth_moon_ids()
+	if placement_physical_disc(id, ids):
+		return float(sim.bodies[id].physical_radius) * WORLD_PER_AU
+	var wanted := float(sim.bodies[id].radius) * 2.0
 	if _uses_earth_moon_radius(id, ids):
-		return float(sim.bodies[id].physical_radius) * WORLD_PER_AU * _earth_moon_scale(ids)
-	return float(sim.bodies[id].radius) * 2.0
+		wanted = float(sim.bodies[id].physical_radius) * WORLD_PER_AU * _earth_moon_scale(ids)
+	return placement_moon_safe_radius(id, ids, wanted)
 
 func _earth_moon_side(ids: Vector2i) -> Vector3:
 	var earth: Node3D = bodies_visual[ids.x]
@@ -1171,10 +1204,13 @@ func apply_overview_style(amount: float) -> void:
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
 			var base: float = bodies_visual[i].get_meta("mesh_radius")
 			var radius: float = sim.bodies[i].radius * 2.0
-			if _uses_earth_moon_radius(i, ids):
+			if placement_physical_disc(i, ids):
+				radius = float(sim.bodies[i].physical_radius) * WORLD_PER_AU
+			elif _uses_earth_moon_radius(i, ids):
 				radius = float(sim.bodies[i].physical_radius) * WORLD_PER_AU * pair_scale
 			else:
 				radius *= lerpf(1.0, float(OVERVIEW_DISC_SCALE.get(sim.bodies[i].name, 3.3)), amount)
+			if not placement_physical_disc(i, ids): radius = placement_moon_safe_radius(i, ids, radius)
 			bodies_visual[i].scale = Vector3.ONE * (radius / base)
 
 # If either real world would surround the eye, exit its inflated sphere along
