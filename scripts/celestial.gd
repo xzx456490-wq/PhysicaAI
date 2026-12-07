@@ -7,8 +7,10 @@ const AtmosphereShader = preload("res://shaders/atmosphere.gdshader")
 const CloudShader = preload("res://shaders/clouds.gdshader")
 const RingShader = preload("res://shaders/rings.gdshader")
 const SandboxSurface = preload("res://shaders/sandbox_surface.gdshader")
+const SandboxDebris = preload("res://shaders/sandbox_debris.gdshader")
 const SandboxAccretion = preload("res://shaders/sandbox_accretion.gdshader")
 var star_nodes: Array = []
+var debris_nodes: Array = []
 var materials: Array = []
 var atmosphere_materials: Array = []
 var cloud_materials: Array = []
@@ -36,14 +38,17 @@ func clear() -> void:
 	cloud_materials.clear()
 	primary_star = null
 	star_nodes.clear()
+	debris_nodes.clear()
 	planet_materials.clear()
 	ring_materials.clear()
 
-func make_body(name: String, radius: float, star: bool = false, variant: int = 0, kind: String = "planet") -> MeshInstance3D:
+func make_body(name: String, radius: float, star: bool = false, variant: int = 0, kind: String = "planet", fracture: int = 0) -> MeshInstance3D:
 	var first_material := materials.size()
-	var node = sphere(radius, 160 if quality == "ultra" else 96)
+	var node := make_debris(radius, variant, fracture) if kind == "asteroid" else sphere(radius, 160 if quality == "ultra" else 96)
 	node.set_meta("mesh_radius", radius)
-	if kind == "black_hole":
+	if kind == "asteroid":
+		pass # Dedicated shaped mesh and material already installed.
+	elif kind == "black_hole":
 		# The non-emitting silhouette and illustrative accretion disk do not determine capture.
 		var black := ShaderMaterial.new()
 		black.shader = preload("res://shaders/sandbox_shadow.gdshader")
@@ -95,14 +100,14 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var planet = ShaderMaterial.new()
 		planet.shader = PlanetShader
-		var surface_name := name if kind != "asteroid" else ""
+		var surface_name := name
 		var file: String = {"地球": "earth_day.jpg", "火星": "mars.jpg", "木星": "jupiter.jpg", "土星": "saturn.jpg"}.get(surface_name, "")
 		if file != "":
 			planet.set_shader_parameter("day_map", texture(file))
 		else:
 			planet.shader = SandboxSurface
 			var profile: int = {"金星":1, "天王星":2, "海王星":3, "月球":4}.get(surface_name, 4 if kind == "moon" else 0)
-			planet.set_shader_parameter("surface_type", 6 if kind == "asteroid" else profile)
+			planet.set_shader_parameter("surface_type", profile)
 			planet.set_shader_parameter("seed", 0.01 * float(absi(name.hash()) % 551))
 		if surface_name == "地球":
 			planet.set_shader_parameter("earth", true)
@@ -147,10 +152,167 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 	node.set_meta("body_materials", materials.slice(first_material))
 	return node
 
+# Halfspace intersection builds actual fractured silhouettes. This artist geometry is
+# always centered and normalized to the simulated body's existing display radius;
+# only the solver's separate physical_radius decides contact.
+func make_debris(radius: float, uid: int, fracture: int = 0) -> MeshInstance3D:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = uid*98317+fracture*338143+702659
+	var family := posmod(uid+fracture,3)
+	var profile: Vector3 = [Vector3(1.33,0.42,0.64), Vector3(1.16,0.24,0.78), Vector3(0.82,0.76,1.08)][family]
+	var cuts: Array[Dictionary] = []
+	var faces := 6+int(posmod(uid,4))
+	var turn := rng.randf_range(-0.65,0.65)
+	# Slating, oblique cleavage or deeper wedges. Two major freshly exposed
+	# planes remain large enough to read against a bright intact round body.
+	var upper: Vector3 = [Vector3(0.44,0.88,-0.18),Vector3(0.08,0.99,-0.14),Vector3(-0.31,0.79,0.31)][family]
+	var lower: Vector3 = [Vector3(-0.16,-0.95,-0.28),Vector3(0.10,-1.0,0.16),Vector3(0.33,-0.87,-0.27)][family]
+	cuts.append({"p":Plane(upper.normalized(),rng.randf_range(0.58,0.72)), "fresh":1.0})
+	cuts.append({"p":Plane(lower.normalized(),rng.randf_range(0.59,0.82)), "fresh":0.82})
+	for i in faces:
+		var theta := turn + TAU*float(i)/faces + rng.randf_range(-0.19,0.19)
+		var n := Vector3(cos(theta),rng.randf_range(-0.39,0.40),sin(theta)).normalized()
+		var width := rng.randf_range(0.64,1.14)
+		# Orient additional deep cuts across the sides instead of making
+		# every face an evenly spaced triangle on an inflated sphere.
+		if i == 1: width *= 0.65
+		if i == faces-2: width *= 0.80
+		cuts.append({"p":Plane(n,width),"fresh":0.62 if i in [1,faces-2] else 0.08})
+	for i in (5 if family==2 else 3):
+		var angle := turn + TAU*float(i)/(5.0 if family==2 else 3.0) + rng.randf_range(-0.31,0.31)
+		var n := Vector3(cos(angle),-0.79 if i%2 else 0.87,sin(angle)).normalized()
+		cuts.append({"p":Plane(n,rng.randf_range(0.53,0.88)), "fresh":0.20 if i%2 else 0.77})
+	var hull: Array[Vector3] = []
+	for i in cuts.size():
+		var a: Plane = cuts[i].p
+		for j in range(i+1,cuts.size()):
+			var b: Plane = cuts[j].p
+			for k in range(j+1,cuts.size()):
+				var c: Plane = cuts[k].p
+				var point = a.intersect_3(b,c)
+				if point == null: continue
+				var q: Vector3 = point
+				var inside := true
+				for cut in cuts:
+					var p: Plane = cut.p
+					if p.distance_to(q)>0.0001:
+						inside=false
+						break
+				if not inside: continue
+				var duplicate := false
+				for found in hull:
+					if found.distance_squared_to(q)<0.00000010:
+						duplicate=true
+						break
+				if not duplicate: hull.append(q)
+	var center := Vector3.ZERO
+	for point in hull: center+=point
+	center /= maxi(1,hull.size())
+	var bound := 0.0
+	for point in hull: bound=maxf(bound,((point-center)*profile).length())
+	var unit_scale := radius/maxf(0.000001,bound)
+	var vertices := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var mineral := PackedColorArray()
+	for cut in cuts:
+		var plane: Plane = cut.p
+		var corners: Array[Vector3] = []
+		var midpoint := Vector3.ZERO
+		for q in hull:
+			if absf(plane.distance_to(q))<0.00016:
+				corners.append(q)
+				midpoint+=q
+		if corners.size()<3: continue
+		midpoint/=corners.size()
+		var u := plane.normal.cross(Vector3.UP if absf(plane.normal.y)<0.92 else Vector3.RIGHT).normalized()
+		var v := plane.normal.cross(u)
+		corners.sort_custom(func(q: Vector3,r: Vector3)->bool:
+			var x := q-midpoint
+			var y := r-midpoint
+			return atan2(x.dot(v),x.dot(u)) > atan2(y.dot(v),y.dot(u)))
+		# Shared keyed edge samples make narrow angular chips without opening
+		# seams across adjacent faces. Every chip and bevel stays within the hull.
+		var rim: Array[Vector3] = []
+		for j in corners.size():
+			var q := corners[j]
+			var r := corners[(j+1)%corners.size()]
+			var qa := hull.find(q)
+			var ra := hull.find(r)
+			var edge_rng := RandomNumberGenerator.new()
+			edge_rng.seed = rng.seed ^ (mini(qa,ra)*617+maxi(qa,ra)*3889+929)
+			var t0 := edge_rng.randf_range(0.18,0.37)
+			var t1 := edge_rng.randf_range(0.59,0.80)
+			var pull0 := edge_rng.randf_range(0.018,0.11)
+			var pull1 := edge_rng.randf_range(0.007,0.075)
+			if qa > ra:
+				t0 = 1.0-t0
+				t1 = 1.0-t1
+			var chip0 := q.lerp(r,t0).lerp(center,pull0)
+			var chip1 := q.lerp(r,t1).lerp(center,pull1)
+			rim.append(q)
+			rim.append(chip0 if qa<ra else chip1)
+			rim.append(chip1 if qa<ra else chip0)
+		var bias := rng.randf_range(0.18,0.92)
+		var melting := rng.randf_range(0.24,0.89)
+		var fresh: float = cut.fresh
+		var pit := midpoint.lerp(corners[0],0.12) - plane.normal*rng.randf_range(0.019,0.054)
+		var p0 := (pit-center)*profile*unit_scale
+		var inner: Array[Vector3] = []
+		for edge in rim:
+			var bevel := edge.lerp(midpoint,rng.randf_range(0.08,0.15)) - plane.normal*rng.randf_range(0.012,0.032)
+			inner.append((bevel-center)*profile*unit_scale)
+		for j in rim.size():
+			var k := (j+1)%rim.size()
+			var p1 := (rim[j]-center)*profile*unit_scale
+			var p2 := (rim[k]-center)*profile*unit_scale
+			var weathered := Color(fresh*0.25,bias*0.84,0.0,1.0)
+			var core := Color(fresh,bias*rng.randf_range(0.82,1.0),melting,1.0)
+			_debris_triangle(vertices,normals,mineral,p0,inner[j],inner[k],core)
+			_debris_triangle(vertices,normals,mineral,p1,p2,inner[j],weathered)
+			_debris_triangle(vertices,normals,mineral,inner[j],p2,inner[k],weathered)
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX]=vertices
+	arrays[Mesh.ARRAY_NORMAL]=normals
+	arrays[Mesh.ARRAY_COLOR]=mineral
+	var geom := ArrayMesh.new()
+	geom.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+	var node := MeshInstance3D.new()
+	node.mesh=geom
+	node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var material := ShaderMaterial.new()
+	material.shader=SandboxDebris
+	material.set_shader_parameter("seed",rng.randf_range(0.0,53.0))
+	material.set_shader_parameter("authored_radius",radius)
+	node.material_override=material
+	var axis := Vector3(rng.randf_range(0.32,0.88),rng.randf_range(0.26,0.70),rng.randf_range(0.16,0.67)).normalized()
+	var start_pose := Quaternion.from_euler(Vector3(rng.randf_range(-0.72,0.85),rng.randf_range(-0.60,0.62),rng.randf_range(-0.92,0.97)))
+	debris_nodes.append({"node":node, "material":material, "axis":axis,"start":start_pose,
+		"speed":rng.randf_range(0.40,0.76), "hot_since":-1.0})
+	planet_materials.append({"node":node,"material":material})
+	materials.append(material)
+	node.set_meta("debris_uid",uid)
+	return node
+
+func _debris_triangle(vertices: PackedVector3Array, normals: PackedVector3Array, mineral: PackedColorArray,
+		a: Vector3, b: Vector3, c: Vector3, color: Color) -> void:
+	var n := (c-a).cross(b-a).normalized()
+	if n.length_squared()<0.5: return
+	vertices.append_array(PackedVector3Array([a,b,c]))
+	normals.append_array(PackedVector3Array([n,n,n]))
+	mineral.append_array(PackedColorArray([color,color,color]))
+
+func heat_fragment(node: Node3D, now: float) -> void:
+	for debris in debris_nodes:
+		if debris.node==node:
+			debris.hot_since=now
+			debris.material.set_shader_parameter("heat",0.95)
+			return
+
 func forget_body(node: Node3D) -> void:
 	for m in node.get_meta("body_materials", []):
 		materials.erase(m)
-	for tracked in [planet_materials, atmosphere_materials, ring_materials, cloud_materials]:
+	for tracked in [planet_materials, atmosphere_materials, ring_materials, cloud_materials, debris_nodes]:
 		for i in range(tracked.size()-1, -1, -1):
 			if tracked[i].node == node: tracked.remove_at(i)
 	star_nodes.erase(node)
@@ -189,6 +351,11 @@ func sun_direction(node: Node3D) -> Vector3:
 	return direction
 
 func update(time: float) -> void:
+	for debris in debris_nodes:
+		debris.node.quaternion = Quaternion(debris.axis,time*debris.speed) * debris.start
+		if float(debris.hot_since)>=0.0:
+			var elapsed: float = maxf(0.0,time-float(debris.hot_since))
+			debris.material.set_shader_parameter("heat",0.95*exp(-0.76*elapsed)*(1.0-smoothstep(2.5,5.0,elapsed)))
 	for m in materials:
 		if m.shader != RingShader:
 			m.set_shader_parameter("visual_time", time)

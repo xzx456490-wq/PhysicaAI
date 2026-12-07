@@ -727,7 +727,8 @@ static func arr(v: Vector3) -> Array:
 	return [float(v.x), float(v.y), float(v.z)]
 
 func _body_key(b: Dictionary, i: int) -> String:
-	return "%s:%s:%s" % [b.get("uid", i), b.get("kind", "star" if sim.mode == "three_body" or i == 0 else "planet"), b.name]
+	var kind: String = b.get("kind", "star" if sim.mode == "three_body" or i == 0 else "planet")
+	return "%s:%s:%s:%s" % [b.get("uid", i), kind, int(b.get("last_impact_id",0)) if kind=="asteroid" else 0, b.name]
 
 func _sync_body_nodes() -> void:
 	var keys: Array = []
@@ -739,7 +740,7 @@ func _sync_body_nodes() -> void:
 	var selected_key: String = render_keys[selected_id] if selected_id >= 0 and selected_id < render_keys.size() else ""
 	for i in render_keys.size():
 		old_nodes[render_keys[i]] = bodies_visual[i]
-		old_paths[render_keys[i]] = paths[i]
+		old_paths[render_keys[i].get_slice(":",0)] = paths[i]
 		if not keys.has(render_keys[i]):
 			celestial.forget_body(bodies_visual[i])
 			object_root.remove_child(bodies_visual[i])
@@ -752,10 +753,12 @@ func _sync_body_nodes() -> void:
 		var node: MeshInstance3D = old_nodes.get(key)
 		if node == null:
 			var kind: String = b.get("kind", "star" if sim.mode == "three_body" or i == 0 else "planet")
-			node = celestial.make_body(b.name, float(b.radius)*2.0, kind == "star", int(b.get("uid", i)), kind)
+			var remesh_seed := int(b.get("last_impact_id",0)) if int(b.get("impact_generation",0))>0 else 0
+			node = celestial.make_body(b.name, float(b.radius)*2.0, kind == "star", int(b.get("uid", i)), kind, remesh_seed)
+			node.position = Simulation.vector(b.p)*WORLD_PER_AU
 			object_root.add_child(node)
 		bodies_visual.append(node)
-		paths.append(old_paths.get(key, []))
+		paths.append(old_paths.get(key.get_slice(":",0), []))
 	focus_id = keys.find(follow)
 	selected_id = keys.find(selected_key)
 	# A surviving UID may change its material class (a planet becoming a shard).
@@ -813,6 +816,10 @@ func _track_new_fragments(event: Dictionary) -> void:
 	# Do not extend old trails across a new impact of the retained UID.
 	for raw_uid in ids:
 		var uid := int(raw_uid)
+		for i in sim.bodies.size():
+			if int(sim.bodies[i].get("uid",-1)) == uid:
+				celestial.heat_fragment(bodies_visual[i],visual_time)
+				break
 		while impact_traces.size() >= IMPACT_TRAIL_LIMIT:
 			impact_traces.erase(impact_traces.keys()[0])
 		var p: Array = details.get(uid, {}).get("position_au", [])
