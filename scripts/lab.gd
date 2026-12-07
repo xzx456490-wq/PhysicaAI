@@ -4,6 +4,10 @@ signal moved(id: int, position: Array)
 const Simulation = preload("res://scripts/simulation.gd")
 const Celestial = preload("res://scripts/celestial.gd")
 const COLORS = [Color("f8bf78"), Color("65e1da"), Color("9c9fff"), Color("ed93c5"), Color("8bdab0")]
+# Curated display magnification in the Solar overview only. Neither model
+# radii, path coordinates, masses nor the solver are changed.
+const OVERVIEW_DISC_SCALE := {"太阳": 7.0, "地球": 6.0, "火星": 7.5, "木星": 3.4, "土星": 2.35}
+const ORBIT_COLORS = [Color("e3a46d"), Color("70c5f4"), Color("d39377"), Color("eecca0"), Color("87ccb8")]
 var sim
 var camera: Camera3D
 var object_root: Node3D
@@ -30,6 +34,9 @@ var focus_radius: float = 0.1
 var quality: String = "high"
 var visual_time: float = 0.0
 var trail_material: ShaderMaterial
+var overview_sky: ShaderMaterial
+var shown_overview_amount := 0.0
+var start_overview_amount := 0.0
 # Presentation state only: no camera, time or trail setting writes to the integrator.
 var orbital_closeup := false
 var solar_closeup := false
@@ -61,6 +68,7 @@ func _ready() -> void:
 	sky_material.shader = load("res://shaders/sky.gdshader")
 	sky_material.set_shader_parameter("panorama", load("res://assets/textures/milky_way.jpg"))
 	sky.sky_material = sky_material
+	overview_sky = sky_material
 	sky.radiance_size = Sky.RADIANCE_SIZE_256
 	settings.sky = sky
 	settings.sky_rotation = Vector3(0.4, 0.5, -0.55)
@@ -160,6 +168,7 @@ func start_flight() -> void:
 	start_angles = shown_angles
 	start_distance = shown_distance
 	start_frame = shown_frame
+	start_overview_amount = shown_overview_amount
 	flight_start_us = Time.get_ticks_usec()
 
 func sun_heading(id: int) -> float:
@@ -256,7 +265,7 @@ func capture_view() -> Dictionary:
 		"startup": startup_flight, "elapsed_us": Time.get_ticks_usec() - flight_start_us if flight_start_us >= 0 else -1,
 		"reveal_us": Time.get_ticks_usec() - reveal_start_us if reveal_start_us >= 0 else -1,
 		"start_pivot": start_pivot, "start_angles": start_angles,
-		"start_distance": start_distance, "start_frame": start_frame}
+		"start_distance": start_distance, "start_frame": start_frame, "start_overview_amount": start_overview_amount}
 
 func restore_view(saved: Dictionary) -> void:
 	if saved.is_empty(): return
@@ -275,6 +284,7 @@ func restore_view(saved: Dictionary) -> void:
 	start_angles = saved.start_angles
 	start_distance = saved.start_distance
 	start_frame = saved.start_frame
+	start_overview_amount = saved.get("start_overview_amount", 0.0)
 	reveal_start_us = Time.get_ticks_usec() - int(saved.reveal_us) if saved.get("reveal_us", -1) >= 0 else -1
 	update_reveal(Time.get_ticks_usec())
 	update_camera()
@@ -287,8 +297,8 @@ func overview() -> void:
 	focus_radius = 0.1
 	target = Vector3.ZERO
 	distance = 18.0
-	azimuth = 0.82
-	elevation = 0.42
+	azimuth = 0.43
+	elevation = 0.65
 	overview_composed = sim.mode in ["orbit", "three_body"] and not bodies_visual.is_empty()
 	if overview_composed:
 		# Fit an envelope around measured extents, not an invented orbit.
@@ -298,6 +308,8 @@ func overview() -> void:
 		for i in bodies_visual.size():
 			var relative: Vector3 = bodies_visual[i].position - target
 			var radius: float = sim.bodies[i].radius * (4.7 if sim.bodies[i].name == "土星" else 2.0)
+			if sim.mode == "orbit":
+				radius *= float(OVERVIEW_DISC_SCALE.get(sim.bodies[i].name, 2.0))
 			horizontal = maxf(horizontal, Vector2(relative.x, relative.z).length() + radius)
 			height = maxf(height, absf(relative.y) + radius)
 			for position_sample: Vector3 in paths[i]:
@@ -611,8 +623,12 @@ func record_trails() -> void:
 	if tick % 3 == 0:
 		var colors: Array = []
 		for i in paths.size():
-			colors.append(COLORS[(i + (1 if sim.mode in ["lorenz", "double_pendulum"] else 0)) % COLORS.size()])
+			colors.append(trail_color(i))
 		trail_node.mesh = ribbon_mesh(paths, colors)
+
+func trail_color(i: int) -> Color:
+	if sim.mode == "orbit": return ORBIT_COLORS[i % ORBIT_COLORS.size()]
+	return COLORS[(i + (1 if sim.mode in ["lorenz", "double_pendulum"] else 0)) % COLORS.size()]
 
 func ribbon_mesh(lines: Array, colors: Array) -> ArrayMesh:
 	var vertices = PackedVector3Array()
@@ -667,8 +683,21 @@ func line_mesh(lines: Array, colors: Array) -> ImmediateMesh:
 		mesh.surface_end()
 	return mesh
 
+func apply_overview_style(amount: float) -> void:
+	if not is_equal_approx(shown_overview_amount, amount):
+		overview_sky.set_shader_parameter("overview_light", amount)
+		trail_material.set_shader_parameter("overview_glow", amount)
+	shown_overview_amount = amount
+	if sim != null and sim.mode in ["orbit", "three_body"]:
+		environment.ambient_light_energy = lerpf(0.035, 0.18, amount)
+	if sim != null and sim.mode == "orbit":
+		for i in mini(bodies_visual.size(), sim.bodies.size()):
+			var factor := lerpf(1.0, float(OVERVIEW_DISC_SCALE.get(sim.bodies[i].name, 2.0)), amount)
+			bodies_visual[i].scale = Vector3.ONE * factor
+
 func update_camera() -> void:
 	var bearing := azimuth
+	var gallery := 1.0 if overview_composed and sim != null and sim.mode == "orbit" else 0.0
 	var framing := Vector3.ZERO # yaw, pitch and roll relative to the body-centred view
 	if orbital_closeup and focus_id >= 0 and focus_id < bodies_visual.size():
 		bearing += sun_heading(focus_id)
@@ -681,7 +710,8 @@ func update_camera() -> void:
 		framing = Vector3(-0.66, 0.54, 0.11) * limb_angle
 	elif overview_composed:
 		# Aim slightly below the envelope so no outer trail is hidden by the bottom composer.
-		framing.y = -0.065
+		framing.y = -0.126
+		framing.z = -0.105
 	shown_pivot = target
 	shown_angles = Vector2(bearing, elevation)
 	shown_distance = distance
@@ -700,6 +730,7 @@ func update_camera() -> void:
 		if not startup_flight:
 			shown_distance += start_pivot.distance_to(target) * 0.34 * sin(PI * t)
 		shown_frame = start_frame.lerp(framing, t)
+		gallery = lerpf(start_overview_amount, gallery, t)
 		if elapsed >= seconds:
 			flight_start_us = -1
 			startup_flight = false
@@ -710,9 +741,18 @@ func update_camera() -> void:
 	camera.rotate_object_local(Vector3.UP, shown_frame.x)
 	camera.rotate_object_local(Vector3.RIGHT, shown_frame.y)
 	camera.rotate_object_local(Vector3.BACK, shown_frame.z)
-	# The history is still sampled in a closeup, but it shouldn't stripe the photographed surface.
-	var close_fade := smoothstep(0.0, 0.45, absf(shown_frame.y))
-	trail_material.set_shader_parameter("view_opacity", lerpf(1.0, 0.18, close_fade))
+	apply_overview_style(gallery)
+	if gallery > 0.001 and not bodies_visual.is_empty():
+		var primary: Node3D = bodies_visual[0]
+		var view_size := get_viewport().get_visible_rect().size
+		var screen_center := camera.unproject_position(primary.global_position)
+		var display_radius: float = sim.bodies[0].radius * primary.scale.x * 2.0
+		var screen_edge := camera.unproject_position(primary.global_position + camera.global_basis.x * display_radius)
+		trail_material.set_shader_parameter("overview_star", Vector3(screen_center.x / view_size.x, screen_center.y / view_size.y, screen_edge.distance_to(screen_center) / view_size.x))
+	# Close celestial views are photographic, not path overlays. The real
+	# history keeps sampling; it is fully visible in the overview.
+	var focused_celestial: bool = focus_id >= 0 and sim != null and sim.mode in ["orbit", "three_body"]
+	trail_material.set_shader_parameter("view_opacity", gallery if focused_celestial else 1.0)
 
 func interrupt_flight() -> void:
 	if flight_start_us < 0: return
@@ -787,7 +827,7 @@ func pick(screen: Vector2) -> void:
 		if sim.mode in ["orbit", "three_body"]:
 			var v: Vector3 = items[i].position - origin
 			var along := v.dot(ray)
-			var r: float = sim.bodies[i].radius * 2.0
+			var r: float = sim.bodies[i].radius * 2.0 * items[i].scale.x
 			var chord2 := r * r - (v - ray * along).length_squared()
 			if chord2 >= 0.0 and along > 0.0:
 				var depth := along - sqrt(chord2)

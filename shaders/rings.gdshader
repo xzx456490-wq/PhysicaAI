@@ -6,13 +6,15 @@ uniform vec3 sun_direction = vec3(0.0,0.0,-1.0);
 uniform float radius = 1.0;
 varying vec3 world_position;
 varying vec3 world_normal;
+varying float world_scale;
 void vertex() {
 	world_position=(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz;
 	world_normal=normalize(MODEL_NORMAL_MATRIX*NORMAL);
+	world_scale = length(MODEL_MATRIX[0].xyz);
 }
 void fragment() {
 	vec4 rings = texture(ring_map, vec2(UV.x, 0.5));
-	vec3 p = (world_position - center) / radius;
+	vec3 p = (world_position - center) / (radius * max(world_scale, 0.001));
 	vec3 sun = normalize(sun_direction);
 	vec3 n = normalize(world_normal);
 	vec3 eye = normalize(CAMERA_POSITION_WORLD - world_position);

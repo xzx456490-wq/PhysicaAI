@@ -269,7 +269,7 @@ func undo_last() -> Dictionary:
 	for line in entry.paths:
 		var index: int = lab.paths.size()
 		lab.paths.append(Array(line))
-		colors.append(Lab.COLORS[(index + (1 if sim.mode in ["lorenz", "double_pendulum"] else 0)) % Lab.COLORS.size()])
+		colors.append(lab.trail_color(index))
 	lab.tick = entry.tick
 	if not lab.paths.is_empty(): lab.trail_node.mesh = lab.ribbon_mesh(lab.paths, colors)
 	lab.update_visuals()
@@ -410,7 +410,7 @@ func local_command(text: String) -> void:
 			log_message("镜头", "已到达目标机位。" if lab.skip_flight() else "当前没有进行中的镜头过渡。")
 		"/总览":
 			lab.overview()
-			log_message("镜头", "已切换至总览目标。")
+			log_message("镜头", "已切换至总览。行星盘面按展示需要放大；位置与轨迹仍来自计算和采样。" if sim.mode == "orbit" else "已切换至总览目标。")
 		"/对照":
 			if parts.size() == 3 and parts[1].is_valid_float() and parts[2].is_valid_float():
 				show_result("compare_experiments", router.execute("compare_experiments", {"duration": parts[1].to_float(), "perturbation": parts[2].to_float()}))

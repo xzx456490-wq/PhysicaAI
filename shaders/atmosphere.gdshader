@@ -8,6 +8,7 @@ uniform float scale_height = 0.005;
 uniform vec3 rayleigh = vec3(0.18, 0.43, 1.0);
 uniform int sample_count = 12;
 varying vec3 world_position;
+varying float world_scale;
 
 vec2 sphere_hit(vec3 o, vec3 d, float r) {
 	// Cross product avoids subtracting two large squared distances from the far camera.
@@ -17,10 +18,10 @@ vec2 sphere_hit(vec3 o, vec3 d, float r) {
 	float mid = -dot(o, d);
 	return vec2(mid - sqrt(h), mid + sqrt(h));
 }
-void vertex() { world_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void vertex() { world_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; world_scale = length(MODEL_MATRIX[0].xyz); }
 void fragment() {
 	// Single scattering in radius-normalized space; independent of physics time and display radius.
-	vec3 origin = (CAMERA_POSITION_WORLD - center) / radius;
+	vec3 origin = (CAMERA_POSITION_WORLD - center) / (radius * max(world_scale, 0.001));
 	vec3 dir = normalize(world_position - CAMERA_POSITION_WORLD);
 	vec2 hit = sphere_hit(origin, dir, shell_scale);
 	float start = max(hit.x, 0.0);
