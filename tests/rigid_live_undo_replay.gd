@@ -47,7 +47,7 @@ func run() -> void:
 	app.submit_chat("/撤销")
 	app.lab.capture_rigids()
 	var restored: Dictionary = app.sim.snapshot()
-	var same_native := saved_native.size() == app.lab.rigids.size()
+	var same_native: bool = saved_native.size() == app.lab.rigids.size()
 	for i in app.lab.rigids.size():
 		var body: RigidBody3D = app.lab.rigids[i]
 		same_native = same_native and saved_native[i].transform == body.transform and saved_native[i].sleeping == body.sleeping

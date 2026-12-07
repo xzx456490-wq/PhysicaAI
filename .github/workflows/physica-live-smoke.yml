@@ -2,7 +2,7 @@ name: Physica AI one-time live smoke
 on:
   push:
     branches:
-      - 'dot/physica-live-smoke-lossless-20261207'
+      - 'dot/physica-undo-replay-20261207'
 permissions:
   contents: read
 jobs:
