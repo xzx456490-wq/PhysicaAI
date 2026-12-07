@@ -39,9 +39,10 @@ func run() -> void:
 	var skip_key := InputEventKey.new()
 	skip_key.keycode = KEY_ESCAPE
 	skip_key.pressed = true
-	Input.parse_input_event(skip_key)
-	await get_tree().process_frame
-	check("开场可从键盘跳到地球且不展开任何面板", not app.lab.startup_flight and app.lab.flight_start_us < 0 and app.lab.orbital_closeup and app.lab.focus_id == 1 and not app.transcript.is_visible_in_tree())
+	# Inject directly into the native root viewport's normal input dispatch:
+	# on the first frame window-manager focus and Input's buffer are not ready.
+	get_viewport().push_input(skip_key)
+	check("开场可从键盘跳到地球且不展开任何面板", not app.lab.startup_flight and app.lab.flight_start_us < 0 and app.lab.orbital_closeup and app.lab.focus_id == 1 and not app.transcript.is_visible_in_tree(), {"arrival": app.lab.startup_flight, "flight_active": app.lab.flight_start_us >= 0, "near_earth": app.lab.orbital_closeup, "target": app.lab.focus_id, "chat_expanded": app.transcript.is_visible_in_tree()})
 	await get_tree().create_timer(1.0).timeout
 	check("初始屏幕仅底部聊天输入框", not app.transcript.is_visible_in_tree() and app.viewport_box.get_rect().size == app.size and controls_confined_to_chat() and app.chat_panel.get_global_rect().get_center().y > app.size.y * 0.75)
 	check("默认进入地球近轨且相机在地表之外", app.lab.orbital_closeup and app.lab.focus_id == 1 and app.lab.camera.position.distance_to(app.lab.bodies_visual[1].position) > app.lab.focus_radius)
