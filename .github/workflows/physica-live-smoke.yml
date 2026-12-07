@@ -2,7 +2,7 @@ name: Physica AI one-time live smoke
 on:
   push:
     branches:
-      - 'dot/physica-live-smoke-20261207'
+      - 'dot/physica-live-smoke-lossless-20261207'
 permissions:
   contents: read
 jobs:
@@ -17,8 +17,16 @@ jobs:
           persist-credentials: false
       - name: Verify and install Godot
         run: python3 tools/bootstrap_godot.py
-      - name: Import native assets without API credentials
-        run: python3 tools/dev.py import
+      - name: Import unchanged 4K textures losslessly in throwaway headless checkout
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          for path in Path("assets/textures").glob("*.import"):
+              text = path.read_text()
+              assert "compress/mode=2" in text and "process/size_limit=0" in text
+              path.write_text(text.replace("compress/mode=2", "compress/mode=0").replace("detect_3d/compress_to=1", "detect_3d/compress_to=0"))
+          PY
+          timeout 220 python3 tools/dev.py import
       - name: Test existing Godot app against DeepSeek official API
         env:
           PHYSICA_SMOKE_API_KEY: ${{ secrets.PHYSICA_SMOKE_API_KEY }}
