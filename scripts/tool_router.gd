@@ -64,6 +64,9 @@ const MIN_DRAW_SOLAR := 1e-4
 const MAX_DRAW_SOLAR := 10.0
 const PREVIEW_PAIR_WORK := 125000
 const PREVIEW_SUBSTEPS := 2500
+const PREVIEW_MIN_DAYS := 0.001
+const PREVIEW_MAX_DAYS := 365.25
+const DAYS_PER_YEAR := 365.25
 const MIN_MASS_SOLAR := 1e-16
 const MAX_MASS_SOLAR := 1e8
 const KINDS := ["star", "planet", "moon", "black_hole"]
@@ -247,7 +250,11 @@ static func _allowed_steps(count: int, remaining: int, budget: int) -> int:
 
 func solar_preview(a: Dictionary) -> Dictionary:
 	var days = a.get("duration_days")
-	if not number(days, 0.001, 365.25): return fail("预演时长须在 0.001–365.25 天")
+	if not number(days, PREVIEW_MIN_DAYS, PREVIEW_MAX_DAYS):
+		return {"ok": false, "code": "preview_duration_out_of_range",
+			"error": "该预演未执行：时长须为 0.001–365.25 天（最多 1 年）。场景时间 t 用年，预演时长用天。较长的请求不会自动缩短，可以改为预演 30 天或另选范围内的时长。",
+			"parameter": "duration_days", "minimum_days": PREVIEW_MIN_DAYS,
+			"maximum_days": PREVIEW_MAX_DAYS, "time_unit": "day"}
 	var live = app.sim
 	var selector := a.duplicate()
 	selector.erase("duration_days")
@@ -265,7 +272,7 @@ func solar_preview(a: Dictionary) -> Dictionary:
 	var copy := Simulation.new()
 	copy.restore(snapshot)
 	var from: float = copy.time
-	var duration := float(days) / 365.25
+	var duration := float(days) / DAYS_PER_YEAR
 	var start_uid: int = int(target.uid)
 	var last_event: int = int(copy.events.back().event_id) if not copy.events.is_empty() else 0
 	# Modest synchronous budget: return an explicitly PARTIAL preview on hard cases.
@@ -300,7 +307,7 @@ func solar_preview(a: Dictionary) -> Dictionary:
 	var idx := solar_index(copy.bodies, {"uid": start_uid})
 	var ri := solar_index(copy.bodies, {"uid": ref_uid}) if ref_uid >= 0 else -1
 	var new_events: Array = copy.events.filter(func(ev): return int(ev.event_id) > last_event)
-	var result := {"ok": true, "complete": complete, "requested_days": float(days), "calculated_days": elapsed * 365.25,
+	var result := {"ok": true, "complete": complete, "requested_days": float(days), "calculated_days": elapsed * DAYS_PER_YEAR, "time_unit": "day", "scene_start_year": from,
 		"uid": start_uid, "name": target.name, "start": detail(target, id), "end": detail(copy.bodies[idx], idx) if idx >= 0 else null,
 		"target_survives": idx >= 0, "events": new_events, "integration_chunks": visits, "orbital_substeps": PREVIEW_SUBSTEPS - steps_left, "upper_bound_pair_steps": PREVIEW_PAIR_WORK - pairs_left, "stop_reason": reason,
 		"note": "当前状态的独立副本；局限于实算时段、软化牛顿引力及近似的合并、碎裂和黑洞捕获，不证明长期稳定。"}
@@ -436,7 +443,7 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 			app.lab.capture_rigids()
 			var out: Dictionary = sim.snapshot()
 			out.erase("history")
-			return {"ok": true, "state": out, "selected_object": app.selected_id}
+			return {"ok": true, "state": out, "selected_object": app.selected_id, "scene_time_unit": scene_time_unit(sim.mode)}
 		"set_quality":
 			if not a.level is String or not a.level in ["eco", "high", "ultra"]:
 				return fail("画质仅支持 eco / high / ultra")
@@ -457,7 +464,9 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 			return {"ok": true, "metric": a.metric, "display": "唯一底部聊天框内的实时回复"}
 		"get_experiment_data":
 			app.lab.capture_rigids()
-			return {"ok": true, "data": sim.statistics()}
+			var data: Dictionary = sim.statistics()
+			data["time_unit"] = scene_time_unit(sim.mode)
+			return {"ok": true, "data": data}
 		"compare_experiments":
 			if not sim.mode in ["orbit", "three_body", "lorenz", "double_pendulum"] or not number(a.duration, 0.01, 10.0) or not number(a.perturbation, 1e-8, 0.01):
 				return fail("支持数值实验；时长0.01–10，扰动1e-8–0.01")
@@ -468,6 +477,9 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 
 # Compare at native rigid-body precision. Reapplying an unchanged parameter must
 # neither wake a sleeping body nor erase measured history via rebaseline().
+static func scene_time_unit(mode: String) -> String:
+	return {"orbit": "year", "three_body": "reduced_time", "lorenz": "dimensionless_time"}.get(mode, "second")
+
 static func rigid_property_changes(body: RigidBody3D, prop: String, value) -> bool:
 	match prop:
 		"position": return body.position != Simulation.vector(value)
@@ -634,8 +646,11 @@ static func definitions(solar_only: bool = true) -> Array:
 		if fn.name == "configure_system": fn.parameters.properties.property.enum = ["g_constant"]
 		solar_tools.append(item)
 	var preview_args := selectors.duplicate(true)
-	preview_args.merge({"duration_days": {"type": "number"}, "reference_name": {"type": "string"}})
-	solar_tools.append(definition("preview_orbits", "复制现有场景进行限时数值积分，不改变当前实际场景；要用哪颗天体的轨迹或相对距离回答？指定目标name/uid/id及可选不同参考天体reference_name。报告实际时段、目标是否被吞并、初末距离，不能据此保证长期结果。", preview_args, ["duration_days"]))
+	preview_args.merge({"duration_days": {
+		"type": "number", "minimum": PREVIEW_MIN_DAYS, "maximum": PREVIEW_MAX_DAYS,
+		"description": "从当前时刻起向前预演的天数（不是当前场景 t）；例如 30 表示未来 30 天。1 年 = 365.25 天，单次最大 365.25 天。若用户要求更久，请说明限制，不能擅自用较短时长替代。"},
+		"reference_name": {"type": "string"}})
+	solar_tools.append(definition("preview_orbits", "从当前场景副本向前预演 0.001–365.25 天，不改变现场。场景 t 的单位是年，与本工具的 duration_days（天）不同。指定目标name/uid/id及可选的不同参考天体reference_name；按calculated_days报告实际时长。若用户请求超过一年，直接说明限制，不要自动缩短或重复调用。", preview_args, ["duration_days"]))
 	solar_tools.append(definition("list_objects", "列出所有实际天体，包括稳定uid、当前id、名称、物理质量、体积、半径和速度；不会改变场景。", {}, []))
 	solar_tools.append(definition("remove_object", "删除指定的仿真天体（可撤销）；name、uid、id三选一，不涉及磁盘文件。", selectors, []))
 	return solar_tools

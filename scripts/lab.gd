@@ -51,6 +51,12 @@ var start_overview_amount := 0.0
 var orbital_closeup := false
 var solar_closeup := false
 var overview_composed := false
+var earth_moon_composed := false
+var earth_moon_zoom := 1.0
+const EARTH_MOON_DRAW_SCALE := 24.0
+const WORLD_PER_AU := 5.0
+# 2.4% Earth atmosphere inflation plus margin outside the near plane.
+const EARTH_MOON_CAMERA_MARGIN := 1.065
 var flight_start_us := -1
 const FLIGHT_SECONDS := 1.1
 const INTRO_SECONDS := 1.65
@@ -149,7 +155,9 @@ func _process(_delta: float) -> void:
 		celestial.update(visual_time)
 		if focus_id >= 0 and focus_id < bodies_visual.size():
 			target = bodies_visual[focus_id].position
-		if focus_id >= 0 or flight_start_us >= 0:
+		if earth_moon_composed:
+			_refresh_earth_moon_framing()
+		if focus_id >= 0 or flight_start_us >= 0 or earth_moon_composed:
 			update_camera()
 
 # The previous scene has already been committed by the integrator. Only fade
@@ -193,14 +201,75 @@ func visual_radius(id: int) -> float:
 	var node: Node3D = bodies_visual[id]
 	return float(node.get_meta("mesh_radius", 0.0)) * node.scale.x
 
-# The Solar display exaggerates radii, not separation. At Lunar focus the ordinary
-# Earth mesh would enclose the Moon. Use a common 24x true-radius illustration
-# for the Earth/Moon pair; centers, velocities, trails and drag mapping are unmodified.
+# The geocentric pair uses a single world-space scale in all modes.
+# Its centers, trail vertices, drag coordinates and collision distances remain physical.
+func _earth_moon_ids() -> Vector2i:
+	var ids := Vector2i(-1,-1)
+	if sim == null or sim.mode != "orbit": return ids
+	for i in sim.bodies.size():
+		var b: Dictionary = sim.bodies[i]
+		if b.name == "地球" and b.get("kind", "planet") == "planet": ids.x = i
+		if b.name == "月球" and b.get("kind", "moon") == "moon": ids.y = i
+	return ids
+
+func _earth_moon_scale(ids: Vector2i) -> float:
+	if ids.x < 0 or ids.y < 0: return EARTH_MOON_DRAW_SCALE
+	var earth: Dictionary = sim.bodies[ids.x]
+	var moon: Dictionary = sim.bodies[ids.y]
+	var physical_span := float(earth.get("physical_radius", 0.0)) * 1.032 + float(moon.get("physical_radius", 0.0))
+	if physical_span <= 0.0: return EARTH_MOON_DRAW_SCALE
+	var separation := Simulation.distance64(earth.p, moon.p)
+	# Artistic enlargement cannot invent contact. When radii really meet,
+	# use physical scale (never shrink below actual size to hide a collision).
+	return clampf(0.83 * separation / physical_span, 1.0, EARTH_MOON_DRAW_SCALE)
+
+func _uses_earth_moon_radius(id: int, ids: Vector2i) -> bool:
+	return (id == ids.x or id == ids.y) and float(sim.bodies[id].get("physical_radius", 0.0)) > 0.0
+
 func close_radius(id: int) -> float:
-	var body: Dictionary = sim.bodies[id]
-	if focus_id >= 0 and focus_id < sim.bodies.size() and sim.bodies[focus_id].name == "月球" and body.name in ["月球", "地球"] and float(body.get("physical_radius", 0.0)) > 0:
-		return float(body.physical_radius) * 5.0 * 24.0
-	return float(body.radius) * 2.0
+	var ids := _earth_moon_ids()
+	if _uses_earth_moon_radius(id, ids):
+		return float(sim.bodies[id].physical_radius) * WORLD_PER_AU * _earth_moon_scale(ids)
+	return float(sim.bodies[id].radius) * 2.0
+
+func _earth_moon_side(ids: Vector2i) -> Vector3:
+	var earth: Node3D = bodies_visual[ids.x]
+	var offset: Vector3 = bodies_visual[ids.y].position - earth.position
+	var side := Vector3(-offset.z, 0.0, offset.x).normalized()
+	if side.length_squared() < 0.5: side = Vector3.RIGHT
+	if side.dot(celestial.sun_direction(earth)) < 0.0: side = -side
+	return side
+
+func _refresh_earth_moon_framing() -> void:
+	var ids := _earth_moon_ids()
+	if ids.x < 0 or ids.y < 0 or maxi(ids.x, ids.y) >= bodies_visual.size():
+		earth_moon_composed = false
+		return
+	var earth: Vector3 = bodies_visual[ids.x].position
+	var moon: Vector3 = bodies_visual[ids.y].position
+	target = (earth + moon) * 0.5
+	var view := get_viewport().get_visible_rect().size
+	var aspect := view.x / maxf(view.y, 1.0)
+	var extent := earth.distance_to(moon)
+	distance = maxf(extent * maxf(1.55, 1.55*1.6/aspect), maxf(close_radius(ids.x), close_radius(ids.y)) * 3.2) * earth_moon_zoom
+
+func earth_moon_view() -> bool:
+	var ids := _earth_moon_ids()
+	if ids.x < 0 or ids.y < 0 or maxi(ids.x, ids.y) >= bodies_visual.size(): return false
+	start_flight()
+	focus_id = -1
+	focus_radius = 0.1
+	orbital_closeup = false
+	solar_closeup = false
+	overview_composed = false
+	earth_moon_composed = true
+	earth_moon_zoom = 1.0
+	var side := _earth_moon_side(ids)
+	azimuth = atan2(side.x, side.z)
+	elevation = 0.18
+	_refresh_earth_moon_framing()
+	update_camera()
+	return true
 
 func focus_body(id: int) -> bool:
 	if not sim.mode in ["orbit", "three_body"] or id < 0 or id >= bodies_visual.size():
@@ -209,12 +278,17 @@ func focus_body(id: int) -> bool:
 	orbital_closeup = false
 	solar_closeup = false
 	overview_composed = false
+	earth_moon_composed = false
 	focus_id = id
 	focus_radius = close_radius(id)
 	target = bodies_visual[id].position
 	distance = focus_radius * (9.5 if sim.bodies[id].get("kind") == "black_hole" else (7.0 if sim.bodies[id].name == "土星" else 3.8))
 	azimuth = sun_heading(id) + 0.7
 	elevation = 0.24
+	var pair := _earth_moon_ids()
+	if id == pair.y and pair.x >= 0:
+		var side := _earth_moon_side(pair)
+		azimuth = atan2(side.x, side.z)
 	if sim.bodies[id].get("kind") == "black_hole":
 		# Showcase the disk obliquely rather than accidentally edge-on.
 		azimuth = 0.85
@@ -238,6 +312,7 @@ func near_earth(animate: bool = true, dusk: bool = false) -> bool:
 		orbital_closeup = true
 		solar_closeup = false
 		overview_composed = false
+		earth_moon_composed = false
 		# Pick the light-facing longitude once; follow the body center without
 		# rolling the camera as its orbit changes (including in a multi-sun scene).
 		azimuth = sun_heading(id) + (1.42 if dusk else 1.04)
@@ -262,6 +337,7 @@ func solar_limb(animate: bool = true) -> bool:
 	orbital_closeup = false
 	solar_closeup = true
 	overview_composed = false
+	earth_moon_composed = false
 	distance = focus_radius * 1.66
 	azimuth = -0.08
 	elevation = 0.27
@@ -295,6 +371,7 @@ func capture_view() -> Dictionary:
 	return {"focus_id": focus_id, "radius": focus_radius, "target": target,
 		"distance": distance, "azimuth": azimuth, "elevation": elevation,
 		"earth": orbital_closeup, "solar": solar_closeup, "overview": overview_composed,
+		"earth_moon": earth_moon_composed, "earth_moon_zoom": earth_moon_zoom,
 		"startup": startup_flight, "elapsed_us": Time.get_ticks_usec() - flight_start_us if flight_start_us >= 0 else -1,
 		"reveal_us": Time.get_ticks_usec() - reveal_start_us if reveal_start_us >= 0 else -1,
 		"start_pivot": start_pivot, "start_angles": start_angles,
@@ -311,6 +388,9 @@ func restore_view(saved: Dictionary) -> void:
 	orbital_closeup = saved.earth and focus_id >= 0
 	solar_closeup = saved.solar and focus_id >= 0
 	overview_composed = saved.overview
+	earth_moon_composed = saved.get("earth_moon",false)
+	earth_moon_zoom = saved.get("earth_moon_zoom",1.0)
+	if earth_moon_composed: _refresh_earth_moon_framing()
 	startup_flight = saved.startup and orbital_closeup
 	flight_start_us = Time.get_ticks_usec() - int(saved.elapsed_us) if saved.elapsed_us >= 0 else -1
 	start_pivot = saved.start_pivot
@@ -324,6 +404,7 @@ func restore_view(saved: Dictionary) -> void:
 
 func overview() -> void:
 	start_flight()
+	earth_moon_composed = false
 	focus_id = -1
 	orbital_closeup = false
 	solar_closeup = false
@@ -420,6 +501,7 @@ func clear_objects() -> void:
 	solar_closeup = false
 	startup_flight = false
 	overview_composed = false
+	earth_moon_composed = false
 	flight_start_us = -1
 
 func setup() -> void:
@@ -855,11 +937,42 @@ func apply_overview_style(amount: float) -> void:
 	if sim != null and sim.mode in ["orbit", "three_body"]:
 		environment.ambient_light_energy = lerpf(0.035, 0.18, amount)
 	if sim != null and sim.mode == "orbit":
+		var ids := _earth_moon_ids()
+		var pair_scale := _earth_moon_scale(ids)
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
 			var base: float = bodies_visual[i].get_meta("mesh_radius")
-			var radius := close_radius(i)
-			var gallery_radius: float = sim.bodies[i].radius * 2.0 * float(OVERVIEW_DISC_SCALE.get(sim.bodies[i].name, 3.3))
-			bodies_visual[i].scale = Vector3.ONE * (lerpf(radius, gallery_radius, amount) / base)
+			var radius: float = sim.bodies[i].radius * 2.0
+			if _uses_earth_moon_radius(i, ids):
+				radius = float(sim.bodies[i].physical_radius) * WORLD_PER_AU * pair_scale
+			else:
+				radius *= lerpf(1.0, float(OVERVIEW_DISC_SCALE.get(sim.bodies[i].name, 3.3)), amount)
+			bodies_visual[i].scale = Vector3.ONE * (radius / base)
+
+# If either real world would surround the eye, exit its inflated sphere along
+# the current view ray. Bodies never move and their natural occlusion remains.
+func _clear_earth_moon_eye(ray: Vector3) -> void:
+	var ids := _earth_moon_ids()
+	for _pass in 2:
+		for id in [ids.x, ids.y]:
+			if id < 0 or id >= bodies_visual.size(): continue
+			var off: Vector3 = bodies_visual[id].position - shown_pivot
+			var r := visual_radius(id) * EARTH_MOON_CAMERA_MARGIN
+			var along := off.dot(ray)
+			var lateral := (off - ray * along).length_squared()
+			if lateral >= r*r: continue
+			var chord := sqrt(r*r - lateral)
+			if shown_distance > along - chord and shown_distance < along + chord:
+				shown_distance = along + chord + maxf(0.00001,r * 0.025)
+
+func _earth_moon_near(limit: float, eye: Vector3) -> float:
+	var ids := _earth_moon_ids()
+	for id in [ids.x, ids.y]:
+		if id < 0 or id >= bodies_visual.size(): continue
+		var gap := eye.distance_to(bodies_visual[id].position) - visual_radius(id) * 1.032
+		# Only tighten the clip at a very small surface clearance. It must
+		# never cut through a visible disc which is right in front of the eye.
+		if gap > 0.0: limit = minf(limit, 0.80*gap)
+	return maxf(0.000001,limit)
 
 func update_camera() -> void:
 	var bearing := azimuth
@@ -899,18 +1012,23 @@ func update_camera() -> void:
 		if elapsed >= seconds:
 			flight_start_us = -1
 			startup_flight = false
-	# Small local objects need a bounded near/far ratio: a sub-millimetric
-	# near plane with the overview far plane collapses the float frustum.
-	camera.near = clampf(shown_distance * 0.20, 0.000001, maxf(0.002, shown_distance/10000.0))
-	camera.far = minf(maxf(2500.0, shown_distance*3.0), camera.near*240000.0)
 	var a := shown_angles.x
 	var e := shown_angles.y
-	camera.position = shown_pivot + Vector3(sin(a) * cos(e), sin(e), cos(a) * cos(e)) * shown_distance
+	var ray := Vector3(sin(a) * cos(e), sin(e), cos(a) * cos(e))
+	apply_overview_style(gallery)
+	_clear_earth_moon_eye(ray)
+	var eye := shown_pivot + ray * shown_distance
+	# Small local objects need a bounded near/far ratio: a sub-millimetric
+	# near plane with the overview far plane collapses the float frustum.
+	var near_limit := clampf(shown_distance * 0.20, 0.000001, maxf(0.002, shown_distance/10000.0))
+	var near_clip := _earth_moon_near(near_limit, eye)
+	camera.near = near_clip
+	camera.far = minf(maxf(2500.0, shown_distance*3.0), near_clip*240000.0)
+	camera.position = eye
 	camera.look_at(shown_pivot, Vector3.UP)
 	camera.rotate_object_local(Vector3.UP, shown_frame.x)
 	camera.rotate_object_local(Vector3.RIGHT, shown_frame.y)
 	camera.rotate_object_local(Vector3.BACK, shown_frame.z)
-	apply_overview_style(gallery)
 	if gallery > 0.001 and is_instance_valid(celestial.primary_star):
 		var primary: Node3D = celestial.primary_star
 		var view_size := get_viewport().get_visible_rect().size
@@ -920,20 +1038,21 @@ func update_camera() -> void:
 		trail_material.set_shader_parameter("overview_star", Vector3(screen_center.x / view_size.x, screen_center.y / view_size.y, screen_edge.distance_to(screen_center) / view_size.x))
 	# Close celestial views are photographic, not path overlays. The real
 	# history keeps sampling; it is fully visible in the overview.
-	var focused_celestial: bool = focus_id >= 0 and sim != null and sim.mode in ["orbit", "three_body"]
+	var focused_celestial: bool = (focus_id >= 0 or earth_moon_composed) and sim != null and sim.mode in ["orbit", "three_body"]
 	trail_material.set_shader_parameter("view_opacity", gallery if focused_celestial else 1.0)
 
 func interrupt_flight() -> void:
 	if flight_start_us >= 0: release_view()
 
 func release_view() -> void:
-	if flight_start_us < 0 and focus_id < 0: return
+	if flight_start_us < 0 and focus_id < 0 and not earth_moon_composed: return
 	flight_start_us = -1
 	startup_flight = false
 	focus_id = -1
 	orbital_closeup = false
 	solar_closeup = false
 	overview_composed = false
+	earth_moon_composed = false
 	focus_radius = 0.1
 	# Keep the exact drawn eye and sightline; don't jump to the previous destination.
 	distance = shown_distance
@@ -956,7 +1075,11 @@ func solar_rotate(delta: Vector2) -> void:
 
 func solar_zoom(multiplier: float) -> void:
 	interrupt_flight()
-	distance = clampf(distance * multiplier, focus_radius * 1.12 if focus_id >= 0 else 0.00001, 2.0e6)
+	if earth_moon_composed:
+		earth_moon_zoom = clampf(earth_moon_zoom * multiplier, 0.42, 100.0)
+		_refresh_earth_moon_framing()
+	else:
+		distance = clampf(shown_distance * multiplier, focus_radius * 1.12 if focus_id >= 0 else 0.00001, 2.0e6)
 	update_camera()
 
 func handle_solar_navigation(event: InputEvent) -> bool:

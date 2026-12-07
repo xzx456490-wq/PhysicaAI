@@ -12,6 +12,37 @@ func check(label: String, ok: bool) -> void:
 func state() -> String: return JSON.stringify(app.sim.snapshot(), "", true, true)
 func t(name: String, args := {}) -> Dictionary: return app.router.execute(name, args)
 
+func submit_fixture(port: int, path: String, prompt: String) -> void:
+	app.ai.api_key = ""
+	app.ai.endpoint = "http://127.0.0.1:%d%s" % [port, path]
+	app.ai.model = "local-solar-fixture"
+	app.submit_chat(prompt)
+	var deadline: int = Time.get_ticks_msec() + 8000
+	while app.ai.busy and Time.get_ticks_msec() < deadline: await process_frame
+
+func run_http_cases(port: int) -> void:
+	await submit_fixture(port, "/fixture", "用实际计算说明这套沙盒的物理行为。")
+	var transcript: String = app.transcript.get_parsed_text()
+	check("HTTP real five solar tool calls and numerical readback", not app.ai.busy and app.ai.rounds == 4 and app.ai.call_count == 5 and transcript.contains("本机夹具已核对太阳体积") and app.sim.bodies.size() == 12 and absf(app.sim.bodies[0].m - 0.1) < 1e-12)
+	# Reproduce the observed elapsed time and number of retained measurements.
+	app.sim.time = 90.0
+	app.sim.sample()
+	app.sim.time = 90.1
+	app.sim.sample()
+	app.sim.time = 90.15
+	var frozen := state()
+	var undo_depth: int = app.undo_stack.size()
+	await submit_fixture(port, "/retry-loop", "请预演地球未来十年的轨道。")
+	transcript = app.transcript.get_parsed_text()
+	check("oversize request is rejected twice then stops before six rounds", not app.ai.busy and app.ai.rounds == 3 and app.ai.call_count == 3 and transcript.contains("已停止重复预演") and transcript.contains("不会自动缩短") and not transcript.contains("达到6轮"))
+	check("failed preview keeps measures and pre-existing successful edits", frozen == state() and undo_depth == app.undo_stack.size() and transcript.contains("此前已执行的操作保留"))
+	await submit_fixture(port, "/retry-corrected", "我改成只看未来 30 天，请预演地球。")
+	transcript = app.transcript.get_parsed_text()
+	check("separate request with correct parameter recovers after one reject", not app.ai.busy and app.ai.rounds == 4 and app.ai.call_count == 3 and transcript.contains("本机夹具已核对实际预演 30 天") and frozen == state())
+	await submit_fixture(port, "/retry-mixed", "分别预演地球十年、一天和两天。")
+	transcript = app.transcript.get_parsed_text()
+	check("valid previews mixed with repeated invalid ones are preserved without evading retry limit", not app.ai.busy and app.ai.rounds == 3 and app.ai.call_count == 5 and transcript.contains("成功的预演结果和此前已执行的操作保留") and not transcript.contains("达到6轮") and frozen == state())
+
 func run() -> void:
 	app = load("res://main.tscn").instantiate()
 	root.add_child(app)
@@ -23,13 +54,7 @@ func run() -> void:
 			if port < 1 or port > 65535:
 				quit(1)
 				return
-			app.ai.api_key = ""
-			app.ai.endpoint = "http://127.0.0.1:%d/fixture" % port
-			app.ai.model = "local-solar-fixture"
-			app.ai.send_prompt("只通过本机夹具验证已允许的太阳系工具")
-			var deadline: int = Time.get_ticks_msec() + 8000
-			while app.ai.busy and Time.get_ticks_msec() < deadline: await process_frame
-			check("HTTP real five solar tool calls and numerical readback", not app.ai.busy and app.ai.rounds == 4 and app.ai.call_count == 5 and app.transcript.get_parsed_text().contains("本机夹具已核对太阳体积") and app.sim.bodies.size() == 12 and absf(app.sim.bodies[0].m - 0.1) < 1e-12)
+			await run_http_cases(port)
 			quit(1 if failures else 0)
 			return
 	var rows: Array = t("list_objects").objects
@@ -82,6 +107,8 @@ func run() -> void:
 	check("removed UID rejected", not t("modify_property", {"uid":made.uid, "property":"mass", "value":1.0}).ok)
 	check("undo restores all fields and original stable IDs", app.undo_last().ok and state() == del_before)
 	var snapshot_before_preview := state()
+	app.submit_chat("/预演 地球 3652.5 太阳")
+	check("local command also rejects long horizon instead of silently clipping", state() == snapshot_before_preview and app.transcript.get_parsed_text().contains("不会自动缩短"))
 	var preview := t("preview_orbits", {"name":"地球", "reference_name":"太阳", "duration_days":0.005})
 	check("short preview computes actual elapsed and leaves scene intact", preview.ok and preview.complete and absf(preview.calculated_days - 0.005) < 1e-8 and preview.target_survives and preview.final_distance_au > 0.0 and state() == snapshot_before_preview)
 	print("sandbox_router failures=", failures)

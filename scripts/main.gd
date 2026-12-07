@@ -9,6 +9,7 @@ const Chart = preload("res://scripts/chart.gd")
 const TITLES = {"orbit": "行星轨道", "three_body": "八字三体", "rigid": "刚体碰撞", "lorenz": "洛伦兹吸引子", "double_pendulum": "双摆"}
 const SOLAR_KINDS := {"恒星": "star", "行星": "planet", "卫星": "moon", "黑洞": "black_hole"}
 const SOLAR_KIND_LABELS := {"star": "恒星", "planet": "行星", "moon": "卫星", "black_hole": "黑洞"}
+const EARTH_MOON_PHRASES := ["地月同屏", "看地月同屏", "看一下地月同屏", "地球和月球同屏", "同时看地球和月球", "同时显示地球和月球", "一起看地球和月球"]
 var sim = Simulation.new()
 # The shipping product is solar-only. Existing tests can still exercise the archived engine.
 var solar_only := true
@@ -476,9 +477,9 @@ func summarize(result: Dictionary, tool: String = "") -> String:
 	if result.has("data"):
 		var d: Dictionary = result.data
 		var rows: Array = d.last_samples
+		if d.mode == "orbit": return summarize_orbit_measurements(d)
 		var sample_range: String = "尚无采样" if rows.is_empty() else "最近 %d 条：t=%.3f 至 %.3f" % [rows.size(), rows[0].time, rows[-1].time]
 		var distance := "%s %s" % [distance_label(d.mode), Chart.short_number(d.distance)]
-		if d.mode == "orbit" and sim.bodies.size() < 2: distance = "天体间距：不适用（少于两个天体）"
 		return "%s  ·  t=%.3f\n%s\n能量 %s  ·  最大速度 %s  ·  %s\n共采集 %d 条；%s。" % [TITLES.get(d.mode, d.mode), d.time, d.units, "不适用" if d.energy == null else Chart.short_number(d.energy), Chart.short_number(d.max_speed), distance, d.total_samples, sample_range]
 	if result.has("paused"): return "仿真已暂停。" if result.paused else "仿真已继续。"
 	if result.has("scale"): return "当前倍率 %s×。" % result.scale
@@ -508,6 +509,13 @@ static func solar_scalar(value: float) -> String:
 		return String.num(value, 6)
 	return String.num_scientific(value)
 
+func summarize_orbit_measurements(d: Dictionary) -> String:
+	var rows: Array = d.last_samples
+	var sample_range := "尚无采样" if rows.is_empty() else "最近 %d 条：仿真累计第 %s 至 %s 年" % [rows.size(), solar_scalar(rows[0].time), solar_scalar(rows[-1].time)]
+	var energy := "不适用" if d.energy == null else "%s M☉·AU²/年²" % solar_scalar(d.energy)
+	var distance := "天体间距：不适用（少于两个天体）" if sim.bodies.size() < 2 else "%s %s AU" % [distance_label(d.mode), solar_scalar(d.distance)]
+	return "太阳系 · 累计仿真时间 %s 年\n机械能 %s · 最大速度 %s AU/年\n%s\n本轮共采集 %d 条；%s。" % [solar_scalar(d.time), energy, solar_scalar(d.max_speed), distance, d.total_samples, sample_range]
+
 func solar_object_line(body: Dictionary) -> String:
 	return "#%d  %s · %s · %s 太阳质量 · 半径 %s km" % [body.id, body.name, SOLAR_KIND_LABELS.get(body.kind, body.kind), solar_scalar(body.mass_solar), solar_scalar(body.radius_km)]
 
@@ -515,7 +523,7 @@ func summarize_solar_list(objects: Array) -> String:
 	if objects.is_empty(): return "当前没有天体。输入 /添加 放入测试天体。"
 	var lines := PackedStringArray(["%d 个天体（当前编号、类型、质量、物理半径）。" % objects.size()])
 	for body in objects: lines.append(solar_object_line(body))
-	lines.append("可输入 /聚焦 月球 或 /体积 太阳 1/10。天体增删或合并后，编号可能调整。")
+	lines.append("可输入 /地月 同屏、/聚焦 月球 或 /体积 太阳 1/10。天体增删或合并后，编号可能调整。")
 	return "\n".join(lines)
 
 func summarize_solar_resize(result: Dictionary) -> String:
@@ -550,10 +558,10 @@ func submit_chat(raw: String) -> void:
 		local_command(text)
 	elif ai.busy:
 		log_message("Physica", "模型仍在处理，可输入 /取消；已执行的工具操作会保留。")
-	elif solar_only and try_solar_size_phrase(text):
+	elif solar_only and (try_earth_moon_phrase(text) or try_solar_size_phrase(text)):
 		pass # A narrowly recognized local command. Do not send it or charge for it.
 	elif ai.endpoint.is_empty() or ai.model.is_empty():
-		log_message("Physica", "当前是本地模式。可直接输入 /天体、/聚焦 月球 或 /体积 太阳 1/10。更多见 /帮助；其他自然语言可在左下角齿轮配置模型后使用。" if solar_only else "当前离线，尚未连接大模型。输入 /帮助 查看离线命令。")
+		log_message("Physica", "当前是本地模式。可直接输入 /天体、/地月 或 /体积 太阳 1/10。更多见 /帮助；其他自然语言可在左下角齿轮配置模型后使用。" if solar_only else "当前离线，尚未连接大模型。输入 /帮助 查看离线命令。")
 	else:
 		prompt_box.placeholder_text = "模型正在思考 / 调用实际实验工具…   /取消"
 		ai.send_prompt(text)
@@ -568,7 +576,7 @@ func local_command(text: String) -> void:
 	match command:
 		"/帮助":
 			if solar_only:
-				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n/天体 显示清单  ·  /聚焦 月球  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/预演 地球 90 太阳：复制当前场景计算，不改现场。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
+				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/预演 地球 90 太阳：复制当前场景计算，不改现场。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
 				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
@@ -641,6 +649,11 @@ func local_command(text: String) -> void:
 					if sim.bodies[i].name == parts[1]: id = i
 				run_tool("focus_object", {"id": id})
 			else: log_message("Physica", "用法：/聚焦 天体名或编号，例如 /聚焦 月球。")
+		"/地月":
+			if solar_only and parts.size() == 1:
+				show_earth_moon_view()
+			else:
+				log_message("镜头", "太阳系中输入 /地月（无需参数）可同屏观察地球和月球。")
 		"/近轨":
 			var dusk: bool = parts.size() == 2 and parts[1] == "黄昏"
 			if parts.size() == 2 and parts[1] == "太阳":
@@ -711,6 +724,19 @@ func local_command(text: String) -> void:
 
 func show_solar_limb() -> void:
 	log_message("镜头", "太阳临边视角。输入 /总览 可拉远。" if lab.solar_limb() else "当前实验没有可观察的太阳。")
+
+func show_earth_moon_view() -> void:
+	if lab.earth_moon_view():
+		log_message("镜头", "已切换到地月同屏，跟随两者取景，不改变仿真。/聚焦 月球 可切换为单独观察。")
+	else:
+		log_message("镜头", "当前场景没有可同屏观察的地球和月球。")
+
+func try_earth_moon_phrase(text: String) -> bool:
+	# Only exact camera phrases are local; questions and compound requests still follow the normal path.
+	var phrase := text.trim_suffix("。").trim_suffix("！").trim_suffix("!").strip_edges()
+	if not phrase in EARTH_MOON_PHRASES: return false
+	show_earth_moon_view()
+	return true
 
 func solar_has_name(label: String) -> bool:
 	for body in sim.bodies:
@@ -883,7 +909,7 @@ func _process(_dt: float) -> void:
 func refresh_chat_actions() -> void:
 	var arrival: bool = lab.startup_flight and lab.flight_start_us >= 0
 	var state: String = "%s|%s|%s|%s|%s|%s" % [sim.paused, ai.busy, not ai.endpoint.is_empty() and not ai.model.is_empty(), awaiting_key, undo_stack.is_empty(), arrival]
-	if solar_only: state += "|%d|%s|%d" % [lab.focus_id, lab.overview_composed, sim.topology_revision]
+	if solar_only: state += "|%d|%s|%s|%d" % [lab.focus_id, lab.overview_composed, lab.earth_moon_composed, sim.topology_revision]
 	if state == previous_action_state: return
 	previous_action_state = state
 	settings_button.disabled = ai.busy or awaiting_key
@@ -891,7 +917,9 @@ func refresh_chat_actions() -> void:
 	if arrival and not awaiting_key and not ai.busy:
 		connection_hint.text = "Esc 跳过入场"
 	if solar_only and not awaiting_key and not ai.busy:
-		connection_hint.text = ("跟随 " + str(sim.bodies[lab.focus_id].name) if lab.focus_id >= 0 and lab.focus_id < sim.bodies.size() else ("总览" if lab.overview_composed else "自由观察")) + " · H 总览"
+		var mode_hint := "地月同屏" if lab.earth_moon_composed else ("总览" if lab.overview_composed else "自由观察")
+		if lab.focus_id >= 0 and lab.focus_id < sim.bodies.size(): mode_hint = "跟随 " + str(sim.bodies[lab.focus_id].name)
+		connection_hint.text = mode_hint + " · H 总览"
 	actions.clear()
 	if awaiting_key:
 		actions.add_text("密钥仅用于本次运行。Esc 取消输入。")
