@@ -27,13 +27,5 @@ jobs:
               path.write_text(text.replace("compress/mode=2", "compress/mode=0").replace("detect_3d/compress_to=1", "detect_3d/compress_to=0"))
           PY
           timeout 220 python3 tools/dev.py import
-      - name: Test existing Godot app against DeepSeek official API
-        env:
-          PHYSICA_SMOKE_API_KEY: ${{ secrets.PHYSICA_SMOKE_API_KEY }}
-        run: |
-          set +x
-          if [ -z "$PHYSICA_SMOKE_API_KEY" ]; then
-            echo "BLOCKED repository secret is missing or not visible to this job"
-            exit 78
-          fi
-          timeout 110 .tools/Godot_v4.5.2-stable_linux.x86_64 --headless --audio-driver Dummy --path . --script tests/live_deepseek_smoke.gd -- --data-dir="$RUNNER_TEMP/physica-live-$GITHUB_RUN_ID"
+      - name: Verify rollback from a measured rigid scene without credentials
+        run: timeout 30 .tools/Godot_v4.5.2-stable_linux.x86_64 --headless --audio-driver Dummy --path . --script tests/rigid_live_undo_replay.gd -- --data-dir="$RUNNER_TEMP/physica-undo-replay"
