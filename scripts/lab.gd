@@ -17,12 +17,11 @@ var bodies_visual: Array = []
 const ImpactShader = preload("res://shaders/sandbox_impact.gdshader")
 const EjectaGlintsShader = preload("res://shaders/sandbox_ejecta_glints.gdshader")
 const ImpactDustShader = preload("res://shaders/sandbox_impact_dust.gdshader")
-const IMPACT_TRAIL_LIMIT := 32
-const IMPACT_TRACE_SAMPLES := 40
+const BodyPowderShader = preload("res://shaders/sandbox_body_powder.gdshader")
+const BODY_POWDER_POINTS := 216
+var powder_sources: Dictionary = {} # UID -> latest genuine fragmentation record
+var powder_revision := -1
 var impact_effects: Array = []
-var impact_traces: Dictionary = {} # UID -> sampled integrator positions, never extrapolated
-var impact_trail_node: MeshInstance3D
-var impact_trail_material: ShaderMaterial
 var impact_demo_lighting := false
 var last_impact_id := 0
 var impact_clock := 0
@@ -146,13 +145,6 @@ func _ready() -> void:
 	trail_material.shader = preload("res://shaders/trail.gdshader")
 	trail_node.material_override = trail_material
 	add_child(trail_node)
-	impact_trail_node = MeshInstance3D.new()
-	impact_trail_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	impact_trail_material = ShaderMaterial.new()
-	impact_trail_material.shader = preload("res://shaders/trail.gdshader")
-	impact_trail_material.set_shader_parameter("overview_glow", 0.48)
-	impact_trail_node.material_override = impact_trail_material
-	add_child(impact_trail_node)
 	grid_node = MeshInstance3D.new()
 	add_child(grid_node)
 	make_grid()
@@ -161,13 +153,14 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	# Wall time, independent of simulation speed/pause; reset to a local origin for shader precision.
 	var now := Time.get_ticks_usec()
-	if not impact_effects.is_empty() or not impact_traces.is_empty():
+	if not impact_effects.is_empty():
 		_update_impacts(now)
 	if reveal_start_us >= 0: update_reveal(now)
 	if art_clock_us == 0: art_clock_us = now
 	visual_time = float(now - art_clock_us) / 1000000.0
 	if sim != null and sim.mode in ["orbit", "three_body"]:
 		celestial.update(visual_time)
+		_update_powder_appearance()
 		if impact_demo_lighting and celestial.star_nodes.is_empty():
 			# Cinematic preview illumination, not a real star, mass or force.
 			for item in celestial.planet_materials:
@@ -200,6 +193,7 @@ func set_quality(level: String) -> void:
 	environment.ssao_enabled = level != "eco"
 	sun_light.shadow_enabled = level != "eco"
 	celestial.update(visual_time)
+	_update_powder_appearance()
 
 func start_flight() -> void:
 	startup_flight = false
@@ -565,6 +559,8 @@ func setup() -> void:
 
 func rebuild_visuals() -> void:
 	_reset_impacts()
+	powder_sources.clear()
+	powder_revision = -1
 	if sim.mode == "rigid":
 		return
 	for n in object_root.get_children():
@@ -726,11 +722,95 @@ func restore_rigids(states: Array) -> void:
 static func arr(v: Vector3) -> Array:
 	return [float(v.x), float(v.y), float(v.z)]
 
+func _collect_powder_lineage() -> void:
+	if powder_revision == sim.topology_revision: return
+	powder_revision = sim.topology_revision
+	var live := {}
+	for body in sim.bodies:
+		if body.get("kind","")=="asteroid": live[int(body.get("uid",-1))] = body
+	for uid in powder_sources.keys():
+		if not live.has(uid): powder_sources.erase(uid)
+	for event in sim.events:
+		if event.get("type","")!="fragment": continue
+		var id := int(event.event_id)
+		for value in event.get("fragment_uids",[]):
+			var uid := int(value)
+			if not live.has(uid) or id>int(live[uid].get("last_impact_id",0)): continue
+			if id<=int(powder_sources.get(uid,{}).get("id",0)): continue
+			var speed := float(event.get("impact_speed",0.0))*WORLD_PER_AU
+			var physical: float = live[uid].get("physical_radius",0.0)*WORLD_PER_AU
+			powder_sources[uid] = {"id":id,"t":float(event.time),"crossing":maxf(1e-9,physical/maxf(1e-10,speed))}
+	# An asteroid without reliable fragment evidence keeps a visible solid mesh.
+	# Old history truncated from a saved file must not reclassify an added asteroid.
+
 func _body_key(b: Dictionary, i: int) -> String:
 	var kind: String = b.get("kind", "star" if sim.mode == "three_body" or i == 0 else "planet")
-	return "%s:%s:%s:%s" % [b.get("uid", i), kind, int(b.get("last_impact_id",0)) if kind=="asteroid" else 0, b.name]
+	var uid := int(b.get("uid",i))
+	var source: Dictionary = powder_sources.get(uid,{})
+	var appearance := "powder_%d" % int(source.id) if not source.is_empty() else str(int(b.get("last_impact_id",0)) if kind=="asteroid" else 0)
+	return "%s:%s:%s:%s" % [uid,kind,appearance,b.name]
+
+func _make_body_powder(body: Dictionary, source: Dictionary) -> MeshInstance3D:
+	# Keep the anchor and pick radius for UID/focus compatibility; there are
+	# no hidden solid draw surfaces. Only the solver still represents one mass.
+	var center := MeshInstance3D.new()
+	var radius: float = float(body.radius)*2.0
+	center.set_meta("mesh_radius",radius)
+	center.set_meta("powder_uid",int(body.uid))
+	center.set_meta("powder_event_id",int(source.id))
+	center.set_meta("powder_t",float(source.t))
+	center.set_meta("powder_crossing",float(source.crossing))
+	var dust := MultiMeshInstance3D.new()
+	dust.name = "BodyPowder"
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_custom_data = true
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE * 2.0
+	mm.mesh = quad
+	mm.instance_count = BODY_POWDER_POINTS
+	mm.custom_aabb = AABB(-Vector3.ONE * radius * 2.0,Vector3.ONE * radius * 4.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(body.uid)*29983 + int(source.id)*7963 + 941
+	var pose := Basis.from_euler(Vector3(rng.randf_range(-0.6,0.6),rng.randf_range(-0.7,0.7),rng.randf_range(-PI,PI)))
+	for i in BODY_POWDER_POINTS:
+		var phi := rng.randf()*TAU
+		var z := rng.randf_range(-1.0,1.0)
+		var flat := sqrt(maxf(0.0,1.0-z*z))
+		var shell := pow(rng.randf(),0.67)
+		var w := 0.74+0.19*sin(3.0*phi+0.72*z)+0.09*cos(5.0*phi-2.2*z)
+		var point := pose * Vector3(cos(phi)*flat*1.26,sin(phi)*flat*0.94,z*0.82)*shell*w*radius
+		mm.set_instance_transform(i,Transform3D(Basis.IDENTITY,point))
+		mm.set_instance_custom_data(i,Color(rng.randf(),rng.randf(),0.0,0.0))
+	dust.multimesh = mm
+	dust.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var material := ShaderMaterial.new()
+	material.shader = BodyPowderShader
+	material.set_shader_parameter("authored_radius",radius)
+	material.render_priority = 2
+	dust.material_override = material
+	center.add_child(dust)
+	return center
+
+func _update_powder_appearance() -> void:
+	if powder_sources.is_empty(): return
+	for center in bodies_visual:
+		if not center.has_meta("powder_uid"): continue
+		var dust: MultiMeshInstance3D = center.get_child(0)
+		var point_budget := 76 if quality=="eco" else BODY_POWDER_POINTS
+		if dust.multimesh.visible_instance_count!=point_budget:
+			dust.multimesh.visible_instance_count=point_budget
+		var t := maxf(0.0,sim.time-float(center.get_meta("powder_t")))/float(center.get_meta("powder_crossing"))
+		var direction := Vector3.ZERO
+		if is_instance_valid(celestial.primary_star):
+			direction=(celestial.primary_star.position-center.position).normalized()
+		elif impact_demo_lighting:
+			direction=camera.global_basis.z.rotated(Vector3.UP,-0.65)
+		dust.material_override.set_shader_parameter("cloud_age", t)
+		dust.material_override.set_shader_parameter("light_direction",direction)
 
 func _sync_body_nodes() -> void:
+	_collect_powder_lineage()
 	var keys: Array = []
 	for i in sim.bodies.size(): keys.append(_body_key(sim.bodies[i], i))
 	if keys == render_keys: return
@@ -753,8 +833,12 @@ func _sync_body_nodes() -> void:
 		var node: MeshInstance3D = old_nodes.get(key)
 		if node == null:
 			var kind: String = b.get("kind", "star" if sim.mode == "three_body" or i == 0 else "planet")
-			var remesh_seed := int(b.get("last_impact_id",0)) if int(b.get("impact_generation",0))>0 else 0
-			node = celestial.make_body(b.name, float(b.radius)*2.0, kind == "star", int(b.get("uid", i)), kind, remesh_seed)
+			var source: Dictionary = powder_sources.get(int(b.get("uid",i)),{})
+			if source.is_empty():
+				var remesh_seed := int(b.get("last_impact_id",0)) if int(b.get("impact_generation",0))>0 else 0
+				node = celestial.make_body(b.name,float(b.radius)*2.0,kind=="star",int(b.get("uid",i)),kind,remesh_seed)
+			else:
+				node = _make_body_powder(b,source)
 			node.position = Simulation.vector(b.p)*WORLD_PER_AU
 			object_root.add_child(node)
 		bodies_visual.append(node)
@@ -801,52 +885,9 @@ func _reset_impacts() -> void:
 			effect.node.visible = false
 			effect.node.queue_free()
 	impact_effects.clear()
-	impact_traces.clear()
-	impact_trail_node.mesh = null
 	impact_demo_lighting = false
 	# A saved event log is history, not a new visible impact.
 	last_impact_id = int(sim.events.back().get("event_id", 0)) if sim != null and not sim.events.is_empty() else 0
-
-func _track_new_fragments(event: Dictionary) -> void:
-	var details: Dictionary = {}
-	var ids: Array = event.get("fragment_uids", [])
-	for part in event.get("fragment_details", []):
-		details[int(part.get("uid", -1))] = part
-	# Do not extend old trails across a new impact of the retained UID.
-	for raw_uid in ids:
-		var uid := int(raw_uid)
-		for i in sim.bodies.size():
-			if int(sim.bodies[i].get("uid",-1)) == uid:
-				celestial.heat_fragment(bodies_visual[i],visual_time)
-				break
-		while impact_traces.size() >= IMPACT_TRAIL_LIMIT:
-			impact_traces.erase(impact_traces.keys()[0])
-		var p: Array = details.get(uid, {}).get("position_au", [])
-		impact_traces[uid] = {"points": [Simulation.vector(p)*WORLD_PER_AU] if p.size()==3 else [],
-			"end": false, "last_t": float(event.get("time", sim.time)), "age": 0.0, "generation": event.get("generation",0)}
-
-func _sample_impact_traces() -> void:
-	if impact_traces.is_empty(): return
-	var live := {}
-	for i in sim.bodies.size():
-		var uid := int(sim.bodies[i].get("uid", -1))
-		if impact_traces.has(uid): live[uid] = bodies_visual[i].position
-	for uid in impact_traces:
-		var trace: Dictionary = impact_traces[uid]
-		if not live.has(uid):
-			trace.end = true
-			continue
-		var p: Vector3 = live[uid]
-		if trace.points.is_empty():
-			trace.points.append(p)
-		elif sim.time > trace.last_t:
-			if not trace.points.back().is_equal_approx(p):
-				trace.points.append(p)
-				if trace.points.size() > IMPACT_TRACE_SAMPLES: trace.points.pop_front()
-		elif sim.time == trace.last_t and trace.points.back() != p:
-			# A user editing position is not a physical flight segment.
-			trace.points = [p]
-		trace.last_t = sim.time
 
 func _consume_impacts() -> void:
 	if sim.events.is_empty() or int(sim.events.back().get("event_id", 0)) <= last_impact_id: return
@@ -857,7 +898,6 @@ func _consume_impacts() -> void:
 		last_impact_id = id
 		if event.get("type", "") not in ["merge", "fragment", "capture"] or not event.has("position"): continue
 		if impact_effects.is_empty(): impact_clock = now
-		_track_new_fragments(event)
 		_draw_impact(event,now)
 
 # Test-particle optics only. Use an outward conical curtain biased by the projected
@@ -971,7 +1011,6 @@ func _draw_impact(event: Dictionary, now: int) -> void:
 		expired.node.queue_free()
 
 func _update_impacts(now: int) -> void:
-	var elapsed := clampf(float(now-impact_clock)/1000000.0,0.0,0.085)
 	impact_clock=now
 	for i in range(impact_effects.size()-1,-1,-1):
 		var effect: Dictionary=impact_effects[i]
@@ -998,20 +1037,6 @@ func _update_impacts(now: int) -> void:
 			if material == null: continue
 			material.set_shader_parameter("travel",travel)
 			material.set_shader_parameter("light_direction",light_direction)
-	var lines: Array=[]
-	var colors: Array=[]
-	for uid in impact_traces.keys():
-		var trace: Dictionary=impact_traces[uid]
-		trace.age += elapsed
-		if trace.age>4.2:
-			impact_traces.erase(uid)
-			continue
-		if trace.points.size()<2: continue
-		lines.append(trace.points)
-		var glow := Color("ffc98f") if int(trace.generation)==0 else Color("ffc2a1")
-		glow.a = (0.11 if impact_demo_lighting else 0.36)*(1.0-smoothstep(2.2,4.2,float(trace.age)))
-		colors.append(glow)
-	impact_trail_node.mesh = null if lines.is_empty() else ribbon_mesh(lines,colors)
 
 func sync_sandbox_visuals() -> void:
 	update_visuals()
@@ -1042,7 +1067,7 @@ func update_visuals() -> void:
 				# Resizing changes the disc, not the observer distance.
 				focus_radius = close_radius(focus_id)
 			_consume_impacts()
-			_sample_impact_traces()
+		_update_powder_appearance()
 	elif sim.mode == "lorenz":
 		for i in 2:
 			var s: Array = sim.chaos[i]
@@ -1082,7 +1107,11 @@ func ribbon_mesh(lines: Array, colors: Array) -> ArrayMesh:
 	var uvs = PackedVector2Array()
 	var vertex_colors = PackedColorArray()
 	var indices = PackedInt32Array()
+	var body_history: bool = is_same(lines,paths) and sim != null and sim.mode in ["orbit","three_body"]
 	for i in lines.size():
+		# Historic orbital samples are kept for diagnostics/undo, not presented
+		# as glowing physical lines through diffuse powder.
+		if body_history and i<bodies_visual.size() and bodies_visual[i].has_meta("powder_uid"): continue
 		var points: Array = lines[i]
 		if points.size() < 2: continue
 		var offset: int = vertices.size()
