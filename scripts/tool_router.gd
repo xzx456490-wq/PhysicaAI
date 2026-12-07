@@ -27,6 +27,12 @@ static func parse_json(value: String):
 func execute(tool_name: String, a = {}) -> Dictionary:
 	if not a is Dictionary:
 		return fail("参数必须是 JSON 对象")
+	# Model and direct tools share this gate; only the app's explicit human
+	# confirmation path can install a pending clone or change replay views.
+	if tool_name in ["spawn_object","remove_object","modify_property","create_experiment","configure_system","set_paused","set_time_scale","generate_report"]:
+		if app.get("replay_source") != null: return fail("历史回看是只读的。")
+		var draft = app.get("sandbox_draft")
+		if draft is Dictionary and not draft.is_empty(): return fail("现场有待确认修改方案，不能直接修改。")
 	if app.solar_only and app.get("placement_draft") != null and not app.placement_draft.is_empty() and tool_name in ["spawn_object","remove_object","modify_property","create_experiment","configure_system","set_paused","set_time_scale"]:
 		return fail("现场有待确认草案。先由用户确认放置或取消，不能直接修改。")
 	var schemas: Array = definitions(app.solar_only)
@@ -344,6 +350,12 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 				sim.set(a.property, float(a.value))
 				sim.rebaseline()
 			return {"ok": true, "property": a.property, "value": a.value}
+		"propose_sandbox_edit":
+			return app.propose_sandbox_edit(a)
+		"focus_pair":
+			return app.focus_solar_pair(a)
+		"get_collision_timeline":
+			return app.collision_timeline(a)
 		"propose_placement":
 			return app.propose_placement(a)
 		"preview_orbits":
@@ -651,6 +663,12 @@ static func definitions(solar_only: bool = true) -> Array:
 		if fn.name == "configure_system": fn.parameters.properties.property.enum = ["g_constant"]
 		solar_tools.append(item)
 	solar_tools.append(definition("propose_placement","试放一个月球质量和半径的候选天体；只计算并显示物理副本，不提交。target_name / target_uid 选一，或使用用户已选目标；mode 为撞向/擦过/绕行。确认必须由用户在底栏单独输入。",{"target_name":{"type":"string"},"target_uid":{"type":"integer"},"mode":{"type":"string","enum":["impact","flyby","orbit"]},"name":{"type":"string"},"duration_days":{"type":"number","minimum":0.01,"maximum":30}},["mode"]))
+	var edit_item := {"type":"object","properties":{"tool":{"type":"string","enum":["modify_property","spawn_object","remove_object","configure_system"]},"arguments":{"type":"object"}},"required":["tool","arguments"],"additionalProperties":false}
+	solar_tools.append(definition("propose_sandbox_edit",
+		"一次提出 1–8 步原子编辑，然后用两个副本实算修改前后轨道；不会修改现场。edits 按顺序执行，每步 tool 和 arguments 等同现场工具。同一请求内把用户列出的全部编辑放进同一个提案。明确使用目标/参考天体的精确名称；比较应给 duration_days，1年=365.25天。最终确认只能由用户在底栏输入，任何模型不能代替。",
+		{"edits":{"type":"array","minItems":1,"maxItems":8,"items":edit_item},"target_name":{"type":"string"},"reference_name":{"type":"string"},"duration_days":{"type":"number","minimum":0.001,"maximum":365.25}},["edits"]))
+	solar_tools.append(definition("focus_pair","让两颗当前天体同框或跟随第一颗并瞄准第二颗。只变镜头。first/second 填精确名称，或从天体清单得到的编号（字符串）。",{"first":{"type":"string"},"second":{"type":"string"},"mode":{"type":"string","enum":["frame","aim"]}},["first","second"]))
+	solar_tools.append(definition("get_collision_timeline","读取实际碰撞、因果链和测量值。event_id 指定单一事件；省略返回最近事件。不能通过模型跳进历史快照。",{"event_id":{"type":"integer","minimum":0}},[]))
 	var preview_args := selectors.duplicate(true)
 	preview_args.merge({"duration_days": {
 		"type": "number", "minimum": PREVIEW_MIN_DAYS, "maximum": PREVIEW_MAX_DAYS,

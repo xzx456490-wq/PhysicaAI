@@ -2,6 +2,10 @@ extends RefCounted
 ## 计算层：位置和速度采用 64 位标量数组，Vector3 只用于渲染。
 ## 天体单位 AU / 年 / 太阳质量；刚体 SI；混沌系统采用约化单位。
 
+const CollisionTimeline = preload("res://scripts/solar_collision_timeline.gd")
+# Session-only contact snapshots. Forecast clones do not retain these large states.
+var capture_collision_frames := false
+var collision_frames: Array = []
 const SolarCatalog = preload("res://scripts/solar_catalog.gd")
 const KINDS = ["star", "planet", "moon", "black_hole", "asteroid", "body", "custom"]
 const LIMIT_STEPS = 256
@@ -39,6 +43,7 @@ var paused: bool = false
 var time_scale: float = 1.0
 
 func reset(which: String = "orbit") -> void:
+	collision_frames.clear()
 	mode = which
 	topology_revision += 1
 	step_issue = ""
@@ -156,6 +161,9 @@ func _merge(i: int, j: int, event_time: float) -> void:
 		a = bodies[j]
 		b = bodies[i]
 		j = i
+	var contact_before := snapshot() if capture_collision_frames else {}
+	if capture_collision_frames: contact_before.time = event_time
+	var measurement := CollisionTimeline.before_contact(bodies,a,b,g_constant,softening)
 	var combined: float = a.m + b.m
 	var mass_ratio: float = b.m / combined
 	var original_size := bodies.size()
@@ -228,10 +236,16 @@ func _merge(i: int, j: int, event_time: float) -> void:
 		record["fragment_details"] = details
 	elif not capture and surplus > 0.0:
 		record["fragment_suppressed"] = "邻近天体或数值边界限制碎片排布；以吸积近似保留质量和线动量"
+	record["measurement"] = CollisionTimeline.after_contact(measurement,bodies,a,g_constant,softening)
 	events.append(record)
 	_next_event += 1
 	if events.size() > EVENT_LIMIT:
 		events.pop_front()
+	if capture_collision_frames:
+		var contact_after := snapshot()
+		contact_after.time = event_time
+		collision_frames.append({"id":record.event_id,"before":contact_before,"after":contact_after,"softening":softening})
+		if collision_frames.size() > CollisionTimeline.FRAME_LIMIT: collision_frames.pop_front()
 	topology_revision += 1
 
 # Deterministic mass/geometry-dependent proxy, not a hydrodynamic explosion solve.
@@ -590,6 +604,7 @@ func snapshot() -> Dictionary:
 	return {"events": events.duplicate(true), "collision_mode": collision_mode, "next_uid": _next_uid, "next_event": _next_event, "step_issue": step_issue, "schema": 1, "mode": mode, "time": time, "gravity": gravity, "g_constant": g_constant, "sigma": sigma, "rho": rho, "beta": beta, "bodies": bodies.duplicate(true), "chaos": chaos.duplicate(true), "pendulum": pendulum.duplicate(true), "initial_energy": initial_energy, "baseline_energy": baseline_energy, "baseline_time": baseline_time, "rigid_state": rigid_state.duplicate(true), "history": history.duplicate(true), "samples": samples, "paused": paused, "time_scale": time_scale}
 
 func restore(data: Dictionary) -> void:
+	collision_frames.clear()
 	mode = data.mode
 	time = data.time
 	gravity = data.gravity

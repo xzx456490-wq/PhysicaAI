@@ -243,6 +243,7 @@ static func validate_impacts(d: Dictionary) -> String:
 					all_generations_known = false
 			if (not e.parent_event_ids.is_empty() and int(e.generation) == 0) or int(e.generation) <= max_parent_generation or (all_generations_known and int(e.generation) != max_parent_generation + 1):
 				return "碰撞谱系的代数与父事件不一致"
+		if not Simulation.CollisionTimeline.measurement_ok(e): return "碰撞实测的质量、轨道量或参考天体无效"
 		retained[eid] = e
 	var next_event: int = int(d.get("next_event", 1))
 	if next_event <= last_event:
