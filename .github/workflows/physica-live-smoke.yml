@@ -1,0 +1,31 @@
+name: Physica AI one-time live smoke
+on:
+  push:
+    branches:
+      - 'dot/physica-live-smoke-20261207'
+permissions:
+  contents: read
+jobs:
+  deepseek:
+    if: ${{ github.event.created && !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify and install Godot
+        run: python3 tools/bootstrap_godot.py
+      - name: Import native assets without API credentials
+        run: python3 tools/dev.py import
+      - name: Test existing Godot app against DeepSeek official API
+        env:
+          PHYSICA_SMOKE_API_KEY: ${{ secrets.PHYSICA_SMOKE_API_KEY }}
+        run: |
+          set +x
+          if [ -z "$PHYSICA_SMOKE_API_KEY" ]; then
+            echo "BLOCKED repository secret is missing or not visible to this job"
+            exit 78
+          fi
+          timeout 110 .tools/Godot_v4.5.2-stable_linux.x86_64 --headless --audio-driver Dummy --path . --script tests/live_deepseek_smoke.gd -- --data-dir="$RUNNER_TEMP/physica-live-$GITHUB_RUN_ID"
