@@ -27,7 +27,7 @@ static func parse_json(value: String):
 func execute(tool_name: String, a = {}) -> Dictionary:
 	if not a is Dictionary:
 		return fail("参数必须是 JSON 对象")
-	var schemas: Array = definitions()
+	var schemas: Array = definitions(app.solar_only)
 	var schema: Dictionary = {}
 	for item in schemas:
 		if item.function.name == tool_name:
@@ -60,7 +60,7 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 	var sim = app.sim
 	match n:
 		"create_experiment":
-			if not a.mode is String or not a.mode in Simulation.MODES:
+			if not a.mode is String or not a.mode in Simulation.MODES or (app.solar_only and a.mode != "orbit"):
 				return fail("实验类型不支持")
 			stage(tx, n)
 			app.create_experiment(a.mode)
@@ -290,10 +290,10 @@ static func comparison_distance(first, second) -> float:
 		"double_pendulum": return Simulation.distance64(first.pendulum_coordinates(0), second.pendulum_coordinates(0))
 		_: return Simulation.distance64(first.bodies[-1].p, second.bodies[-1].p)
 
-static func definitions() -> Array:
-	var mode_schema = {"type": "string", "enum": Simulation.MODES}
+static func definitions(solar_only: bool = true) -> Array:
+	var mode_schema = {"type": "string", "enum": ["orbit"] if solar_only else Simulation.MODES}
 	var vec = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
-	return [
+	var tools := [
 		definition("create_experiment", "重置并创建实验，会替换当前场景。orbit包含太阳、地球、火星、木星、土星；three_body是8字三体；rigid为SI刚体；其余为双轨迹混沌。", {"mode": mode_schema}, ["mode"]),
 		definition("spawn_object", "仅天体/刚体。位置速度单位由当前实验决定；天体不计算接触碰撞，radius仅显示。", {"position": vec, "velocity": vec, "mass": {"type": "number"}, "radius": {"type": "number"}, "shape": {"type": "string", "enum": ["sphere", "box"]}}, ["position", "velocity", "mass"]),
 		definition("modify_property", "以从0开始的物体编号修改质量/位置/速度；刚体还支持摩擦和弹性。修改后重设能量比较基线。", {"id": {"type": "integer"}, "property": {"type": "string", "enum": ["mass", "position", "velocity", "friction", "bounce"]}, "value": {"anyOf": [{"type": "number"}, vec]}}, ["id", "property", "value"]),
@@ -309,6 +309,26 @@ static func definitions() -> Array:
 		,definition("focus_object", "近距离观察天体表面，相机持续跟随该物体，不改变物理状态。", {"id": {"type": "integer"}}, ["id"])
 		,definition("show_chart", "仅在底部聊天回复中显示实时图表，不创建其他界面；Lorenz的energy指标显示x(t)。", {"metric": {"type": "string", "enum": ["energy", "speed", "distance"]}}, ["metric"])
 	]
+
+	if not solar_only: return tools
+	var descriptions := {
+		"create_experiment": "重置太阳系场景：太阳、地球、火星、木星、土星；会替换当前场景。",
+		"spawn_object": "添加天体；位置、速度、质量用天体仿真单位，半径用于显示。",
+		"modify_property": "按从0开始的天体编号修改质量、位置或速度。",
+		"configure_system": "设置牛顿引力常量 g_constant。",
+		"get_experiment_data": "读取太阳系实测统计及最近30次采样。",
+		"show_chart": "在底栏聊天回复中显示实际采样。"
+	}
+	var solar_tools: Array = []
+	for item in tools:
+		var fn: Dictionary = item.function
+		if fn.name == "set_gravity": continue
+		if descriptions.has(fn.name): fn.description = descriptions[fn.name]
+		if fn.name == "modify_property": fn.parameters.properties.property.enum = ["mass", "position", "velocity"]
+		if fn.name == "spawn_object": fn.parameters.properties.shape.enum = ["sphere"]
+		if fn.name == "configure_system": fn.parameters.properties.property.enum = ["g_constant"]
+		solar_tools.append(item)
+	return solar_tools
 
 static func definition(n: String, desc: String, properties: Dictionary, required: Array) -> Dictionary:
 	return {"type": "function", "function": {"name": n, "description": desc, "parameters": {"type": "object", "properties": properties, "required": required, "additionalProperties": false}}}

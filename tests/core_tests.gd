@@ -56,6 +56,7 @@ func run() -> void:
 	var lorenz_error: float = Sim.distance64(sim.chaos[0], fine.chaos[0])
 	check("Lorenz 1时间单位对细步长参考差 < 1e-4", lorenz_error < 1e-4, {"difference": lorenz_error, "rk4": sim.chaos[0], "reference": fine.chaos[0]})
 	app = load("res://main.tscn").instantiate()
+	app.solar_only = false
 	root.add_child(app)
 	await process_frame
 	app.router.execute("set_paused", {"paused": true})

@@ -23,6 +23,10 @@ var distance: float = 18.0
 var target = Vector3.ZERO
 var selected_id: int = -1
 var dragging: bool = false
+var solar_navigation := true
+var left_gesture := ""
+var left_origin := Vector2.ZERO
+var left_moved := false
 var tick: int = 0
 var celestial = Celestial.new()
 var environment: Environment
@@ -415,7 +419,10 @@ func setup() -> void:
 	sun_light.visible = sim.mode == "orbit"
 	grid_node.visible = sim.mode == "rigid"
 	environment.ambient_light_energy = 0.035 if sim.mode in ["orbit", "three_body"] else 0.35
-	if sim.mode == "orbit":
+	if sim.mode == "orbit" and not has_started and solar_navigation:
+		overview()
+		skip_flight()
+	elif sim.mode == "orbit":
 		if near_earth(false) and not has_started:
 			begin_arrival()
 	var now := Time.get_ticks_usec()
@@ -755,7 +762,10 @@ func update_camera() -> void:
 	trail_material.set_shader_parameter("view_opacity", gallery if focused_celestial else 1.0)
 
 func interrupt_flight() -> void:
-	if flight_start_us < 0: return
+	if flight_start_us >= 0: release_view()
+
+func release_view() -> void:
+	if flight_start_us < 0 and focus_id < 0: return
 	flight_start_us = -1
 	startup_flight = false
 	focus_id = -1
@@ -770,7 +780,76 @@ func interrupt_flight() -> void:
 	azimuth = atan2(back.x, back.z)
 	elevation = asin(clampf(back.y, -0.9999, 0.9999))
 
+func solar_pan(delta: Vector2) -> void:
+	release_view()
+	target += (-camera.global_basis.x * delta.x + camera.global_basis.y * delta.y) * distance * 0.0015
+	update_camera()
+
+func solar_rotate(delta: Vector2) -> void:
+	interrupt_flight()
+	var sensitivity := 0.008
+	azimuth -= delta.x * sensitivity
+	elevation = clampf(elevation + delta.y * sensitivity, -1.45, 1.45)
+	update_camera()
+
+func solar_zoom(multiplier: float) -> void:
+	interrupt_flight()
+	distance = clampf(distance * multiplier, focus_radius * 1.12 if focus_id >= 0 else 0.3, 600.0)
+	update_camera()
+
+func handle_solar_navigation(event: InputEvent) -> bool:
+	if event is InputEventMagnifyGesture:
+		if is_finite(event.factor) and event.factor > 0.0:
+			solar_zoom(1.0 / clampf(event.factor, 0.5, 2.0))
+		return true
+	if event is InputEventPanGesture:
+		solar_pan(-event.delta.limit_length(8.0) * 14.0)
+		return true
+	if event is InputEventMouseButton:
+		match event.button_index:
+			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
+				if event.pressed:
+					var step := clampf(event.factor, 0.25, 4.0) if event.factor > 0.0 else 1.0
+					solar_zoom(pow(0.88, step if event.button_index == MOUSE_BUTTON_WHEEL_UP else -step))
+				return true
+			MOUSE_BUTTON_LEFT:
+				if event.pressed:
+					left_origin = event.position
+					left_moved = false
+					left_gesture = "edit" if event.alt_pressed and sim.paused else ("pan" if event.shift_pressed else "orbit")
+					if left_gesture == "edit": return false
+					if event.double_click and left_gesture == "orbit":
+						pick(event.position)
+						if selected_id >= 0 and focus_body(selected_id): left_moved = true
+				else:
+					var mode := left_gesture
+					left_gesture = ""
+					if mode == "edit":
+						dragging = false
+						return true
+					if mode == "orbit" and not left_moved:
+						pick(event.position)
+						if selected_id < 0: release_view()
+				return true
+			MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
+				return true
+	if event is InputEventMouseMotion:
+		if event.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
+			solar_pan(event.relative)
+			return true
+		if event.button_mask & MOUSE_BUTTON_MASK_RIGHT:
+			solar_rotate(event.relative)
+			return true
+		if event.button_mask & MOUSE_BUTTON_MASK_LEFT and left_gesture in ["orbit", "pan"]:
+			if not left_moved and event.position.distance_to(left_origin) < 5.0: return true
+			left_moved = true
+			if left_gesture == "pan": solar_pan(event.relative)
+			else: solar_rotate(event.relative)
+			return true
+	return false
+
 func handle_input(event: InputEvent) -> void:
+	if solar_navigation and handle_solar_navigation(event): return
 	if event is InputEventMouseButton:
 		if event.pressed: interrupt_flight()
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
