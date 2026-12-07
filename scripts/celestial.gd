@@ -46,6 +46,7 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 		corona.mesh = quad
 		var m = ShaderMaterial.new()
 		m.shader = CoronaShader
+		m.set_shader_parameter("photosphere_radius", radius)
 		if variant > 0:
 			m.set_shader_parameter("corona_color", [Vector3(0.25, 0.55, 1.0), Vector3(1.0, 0.22, 0.05)][variant % 2])
 		corona.material_override = m
