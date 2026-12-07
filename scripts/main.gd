@@ -15,6 +15,11 @@ var viewport3d: SubViewport
 var viewport_box: SubViewportContainer
 var chat_panel: PanelContainer
 var transcript: RichTextLabel
+var actions: RichTextLabel
+var connection_hint: Label
+var previous_action_state: String = ""
+var live_chart_paragraph: int = -1
+var reveal_tween: Tween
 var prompt_box: LineEdit
 var chart_viewport: SubViewport
 var chart
@@ -41,7 +46,7 @@ func _ready() -> void:
 	add_child(ai)
 	build_ui()
 	ai.message.connect(func(text): log_message("Physica", text))
-	ai.tool_executed.connect(func(n, result): log_message("已执行" if result.get("ok", false) else "校验拒绝", n + " · " + summarize(result)))
+	ai.tool_executed.connect(show_result)
 	ai.finished.connect(func(): prompt_box.placeholder_text = default_placeholder())
 	load_settings()
 	create_experiment("orbit")
@@ -60,7 +65,7 @@ func _ready() -> void:
 		add_child(test)
 
 func default_placeholder() -> String:
-	return "与 Physica 对话…   /帮助   ·   Enter 发送" if not awaiting_key else "输入密钥后回车 · 仅保存在内存 · Esc 取消"
+	return "向 Physica 描述你的实验…   /帮助" if not awaiting_key else "输入密钥后回车 · 仅保存在内存 · Esc 取消"
 
 func build_ui() -> void:
 	var font = SystemFont.new()
@@ -68,9 +73,9 @@ func build_ui() -> void:
 	var t = Theme.new()
 	t.default_font = font
 	t.default_font_size = 15
-	t.set_color("font_color", "LineEdit", Color("e2edf2"))
-	t.set_color("font_placeholder_color", "LineEdit", Color("7c93a6"))
-	t.set_color("font_color", "RichTextLabel", Color("c9dce5"))
+	t.set_color("font_color", "LineEdit", Color("e5e7eb"))
+	t.set_color("font_placeholder_color", "LineEdit", Color("a6b2c7"))
+	t.set_color("font_color", "RichTextLabel", Color("e5e7eb"))
 	var transparent = StyleBoxEmpty.new()
 	t.set_stylebox("normal", "LineEdit", transparent)
 	t.set_stylebox("focus", "LineEdit", transparent)
@@ -110,10 +115,10 @@ func build_ui() -> void:
 	anchor.add_child(center)
 	chat_panel = PanelContainer.new()
 	var box = StyleBoxFlat.new()
-	box.bg_color = Color(0.025, 0.045, 0.075, 0.9)
-	box.border_color = Color(0.30, 0.57, 0.63, 0.48)
+	box.bg_color = Color(0.055, 0.080, 0.125, 0.84)
+	box.border_color = Color(0.54, 0.67, 0.86, 0.42)
 	box.set_border_width_all(1)
-	box.set_corner_radius_all(15)
+	box.set_corner_radius_all(20)
 	box.content_margin_left = 22
 	box.content_margin_right = 22
 	box.content_margin_top = 10
@@ -128,16 +133,46 @@ func build_ui() -> void:
 	transcript = RichTextLabel.new()
 	transcript.bbcode_enabled = false
 	transcript.scroll_following = true
+	transcript.selection_enabled = true
+	transcript.add_theme_constant_override("line_separation", 3)
 	transcript.custom_minimum_size.y = 168
 	transcript.visible = false
 	column.add_child(transcript)
+	# 操作链接的 metadata 由本地代码创建；模型/用户文字从不解析为标记。
+	actions = RichTextLabel.new()
+	actions.fit_content = true
+	actions.scroll_active = false
+	actions.add_theme_font_size_override("normal_font_size", 13)
+	actions.meta_clicked.connect(_on_chat_action)
+	actions.hide()
+	column.add_child(actions)
+	transcript.visibility_changed.connect(func():
+		actions.visible = transcript.visible
+		if reveal_tween != null: reveal_tween.kill()
+		if transcript.visible:
+			transcript.modulate.a = 0.2
+			reveal_tween = create_tween().set_ignore_time_scale(true)
+			reveal_tween.tween_property(transcript, "modulate:a", 1.0, 0.22).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		if chart_viewport != null:
+			chart_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if transcript.visible and chart_embedded else SubViewport.UPDATE_DISABLED)
+	var input_row = HBoxContainer.new()
+	input_row.add_theme_constant_override("separation", 16)
+	column.add_child(input_row)
 	prompt_box = LineEdit.new()
+	prompt_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	prompt_box.placeholder_text = default_placeholder()
 	prompt_box.custom_minimum_size.y = 38
 	prompt_box.max_length = 6000
 	prompt_box.text_submitted.connect(submit_chat)
-	prompt_box.focus_entered.connect(func(): if transcript.get_total_character_count() > 0: transcript.show())
-	column.add_child(prompt_box)
+	prompt_box.focus_entered.connect(func():
+		if transcript.get_total_character_count() > 0:
+			transcript.show())
+	input_row.add_child(prompt_box)
+	connection_hint = Label.new()
+	connection_hint.add_theme_color_override("font_color", Color("a8b8ce"))
+	connection_hint.add_theme_font_size_override("font_size", 12)
+	connection_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	input_row.add_child(connection_hint)
 	resized.connect(resize_chat)
 	resize_chat()
 	# 实时图表仅作为聊天回复内的图像，不创建额外屏幕面板。
@@ -154,11 +189,12 @@ func build_ui() -> void:
 	chart_viewport.add_child(chart)
 
 func resize_chat() -> void:
-	chat_panel.custom_minimum_size.x = minf(860.0, maxf(320.0, size.x - 48.0))
+	chat_panel.custom_minimum_size.x = minf(size.x - 48.0, maxf(480.0, size.x * 0.66))
 	if transcript != null:
-		transcript.custom_minimum_size.y = minf(185, size.y * 0.24)
+		transcript.custom_minimum_size.y = minf(250, maxf(58.0, size.y * 0.45 - 114.0))
 
 func create_experiment(which: String) -> void:
+	retire_live_chart()
 	sim.reset(which)
 	lab.setup()
 	lab.capture_rigids()
@@ -176,15 +212,33 @@ func run_tool(n: String, args: Dictionary, announce: bool = true) -> Dictionary:
 	return result
 
 func show_result(n: String, result: Dictionary) -> void:
-	last_status = ("已执行 " if result.get("ok", false) else "已拒绝 ") + n
-	log_message("Physica", last_status + "\n" + summarize(result))
+	var labels = {"create_experiment": "创建实验", "set_paused": "仿真状态", "set_time_scale": "时间倍率", "set_gravity": "重力设置", "spawn_object": "添加物体", "modify_property": "修改物体", "get_scene_state": "读取现场", "get_experiment_data": "读取测量", "show_chart": "实时图表", "focus_object": "镜头聚焦", "set_quality": "切换画质", "generate_report": "导出报告", "compare_experiments": "对照积分", "configure_system": "参数设置"}
+	last_status = ("已执行 · " if result.get("ok", false) else "已拒绝 · ") + str(labels.get(n, n))
+	if result.get("ok", false) and n == "show_chart":
+		return # 图像和真实采样说明已由该工具直接写入流内。
+	log_message(last_status, summarize(result))
 
 func summarize(result: Dictionary) -> String:
 	if not result.get("ok", false):
 		return str(result.get("error", "操作失败"))
 	if result.has("data"):
 		var d: Dictionary = result.data
-		return "实验：%s · t=%.3f\n%s\n能量：%s · 最大速度：%s · 距离/分离：%s\n已采集 %d 条，保留 %d 条。" % [TITLES.get(d.mode, d.mode), d.time, d.units, "不适用" if d.energy == null else Chart.short_number(d.energy), Chart.short_number(d.max_speed), Chart.short_number(d.distance), d.total_samples, d.retained_samples]
+		var rows: Array = d.last_samples
+		var sample_range: String = "尚无采样" if rows.is_empty() else "最近 %d 条：t=%.3f 至 %.3f" % [rows.size(), rows[0].time, rows[-1].time]
+		return "%s  ·  t=%.3f\n%s\n能量 %s  ·  最大速度 %s  ·  %s %s\n共采集 %d 条；%s。" % [TITLES.get(d.mode, d.mode), d.time, d.units, "不适用" if d.energy == null else Chart.short_number(d.energy), Chart.short_number(d.max_speed), distance_label(d.mode), Chart.short_number(d.distance), d.total_samples, sample_range]
+	if result.has("paused"): return "仿真已暂停。" if result.paused else "仿真已继续。"
+	if result.has("scale"): return "当前倍率 %s×。" % result.scale
+	if result.has("gravity"): return "当前重力 %s m/s²。" % result.gravity
+	if result.has("focused_object"): return "镜头目标：%s。" % result.name
+	if result.has("mode") and result.has("objects"):
+		return "当前实验：%s。" % TITLES.get(result.mode, result.mode)
+	if result.has("id") and result.has("property"):
+		return "编号 %d · %s = %s（当前实验单位）。" % [result.id, result.property, str(result.value)]
+	if result.has("state"):
+		var state: Dictionary = result.state
+		return "%s  ·  t=%.3f  ·  %s  ·  %s×\n%s" % [TITLES.get(state.mode, state.mode), state.time, "暂停" if state.paused else "运行", state.time_scale, sim.units()]
+	if result.has("final_position_difference"):
+		return "从 t=%.3f 起对照积分 %s %s，共 %d 步。\n初始分离 %s，末态 %s，峰值 %s %s（经过 %s %s）。本次对照未改动现场。" % [result.start_time, result.duration, result.time_unit, result.integration_steps, Chart.short_number(result.initial_position_difference), Chart.short_number(result.final_position_difference), Chart.short_number(result.peak_position_difference), result.distance_unit, result.peak_elapsed, result.time_unit]
 	return JSON.stringify(result, "  ").left(5000)
 
 func submit_chat(raw: String) -> void:
@@ -218,7 +272,7 @@ func local_command(text: String) -> void:
 		return
 	match command:
 		"/帮助":
-			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /总览\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入。所有控件只在底部此聊天框内。")
+			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏]  /总览\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入。所有控件只在底部此聊天框内。")
 		"/实验":
 			var names = {"轨道": "orbit", "三体": "three_body", "刚体": "rigid", "洛伦兹": "lorenz", "双摆": "double_pendulum"}
 			if parts.size() == 2:
@@ -241,7 +295,7 @@ func local_command(text: String) -> void:
 		"/数据": show_result("get_experiment_data", router.execute("get_experiment_data"))
 		"/图表":
 			var metric: String = parts[1] if parts.size() > 1 else "能量"
-			show_live_chart({"能量": "energy", "速度": "speed", "距离": "distance"}.get(metric, "energy"))
+			run_tool("show_chart", {"metric": {"能量": "energy", "速度": "speed", "距离": "distance"}.get(metric, metric)})
 		"/画质":
 			if parts.size() == 2:
 				run_tool("set_quality", {"level": {"节能": "eco", "高": "high", "超高": "ultra"}.get(parts[1], parts[1])})
@@ -254,7 +308,17 @@ func local_command(text: String) -> void:
 					if sim.bodies[i].name == parts[1]: id = i
 				run_tool("focus_object", {"id": id})
 			else: log_message("Physica", "用法：/聚焦 地球|太阳|火星|木星|土星 或物体编号")
-		"/总览": lab.overview()
+		"/近轨":
+			var dusk: bool = parts.size() == 2 and parts[1] == "黄昏"
+			if parts.size() > 2 or (parts.size() == 2 and not parts[1] in ["地球", "黄昏"]):
+				log_message("镜头", "用法：/近轨、/近轨 地球 或 /近轨 黄昏。")
+			elif lab.near_earth(true, dusk):
+				log_message("镜头", "正在转向地球黄昏近轨视角。" if dusk else "正在转向地球近轨视角。")
+			else:
+				log_message("镜头", "当前实验没有可近轨观察的地球。")
+		"/总览":
+			lab.overview()
+			log_message("镜头", "已切换至总览目标。")
 		"/对照":
 			if parts.size() == 3 and parts[1].is_valid_float() and parts[2].is_valid_float():
 				show_result("compare_experiments", router.execute("compare_experiments", {"duration": parts[1].to_float(), "perturbation": parts[2].to_float()}))
@@ -295,6 +359,7 @@ func local_command(text: String) -> void:
 			log_message("Physica", "内存密钥已清除。")
 		"/取消":
 			if ai.busy: ai.cancel()
+			else: log_message("Physica", "当前没有等待中的模型请求。")
 		"/工具":
 			var parsed = Router.parse_json(text.trim_prefix("/工具").strip_edges())
 			if parsed is Dictionary and parsed.get("name") is String and parsed.has("arguments"):
@@ -317,14 +382,28 @@ func add_test_body() -> void:
 		args = {"position": [r, 0.0, 0.0], "velocity": [0.0, 0.0, sqrt(sim.g_constant / r)], "mass": 1e-6, "radius": 0.05}
 	run_tool("spawn_object", args)
 
+func distance_label(mode: String) -> String:
+	return {"orbit": "日地距离", "three_body": "天体 0–1 距离", "lorenz": "双轨迹分离", "double_pendulum": "两摆端分离", "rigid": "刚体 0–1 距离"}.get(mode, "距离")
+
+func retire_live_chart() -> void:
+	# 按段移走旧图像；文字回复保留。旧的时间/单位说明不能挂上新实验曲线。
+	if live_chart_paragraph >= 0 and transcript != null:
+		transcript.remove_paragraph(live_chart_paragraph)
+	live_chart_paragraph = -1
+	chart_embedded = false
+	if chart_viewport != null: chart_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+
 func show_live_chart(metric: String) -> void:
+	retire_live_chart()
 	chart.metric = {"energy": "signal", "speed": "speed", "distance": "distance"}.get(metric, "signal")
-	log_message("Physica", "实时图表 · " + ("Lorenz x(t)" if sim.mode == "lorenz" and chart.metric == "signal" else metric) + "\n" + sim.units())
+	var label: String = {"energy": "Lorenz x(t)" if sim.mode == "lorenz" else "机械能", "speed": "最大速度", "distance": distance_label(sim.mode)}[metric]
+	log_message("实时图表 · " + label, "%s  ·  %s\n随实际采样更新；切换实验或图表时收起旧曲线。" % [TITLES[sim.mode], sim.units()])
+	chart_embedded = true
 	chart_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	chart.queue_redraw()
-	transcript.add_image(chart_viewport.get_texture(), int(minf(720, chat_panel.size.x - 70)), 150)
+	live_chart_paragraph = transcript.get_paragraph_count() - 1
+	transcript.add_image(chart_viewport.get_texture(), int(minf(720, chat_panel.size.x - 78)), 150)
 	transcript.add_text("\n\n")
-	chart_embedded = true
 
 func _physics_process(dt: float) -> void:
 	if not ready_done or sim.paused:
@@ -344,11 +423,53 @@ func _physics_process(dt: float) -> void:
 		log_message("Physica", "数值超出稳定范围，仿真已停止；请重置或调整参数。")
 
 func _process(_dt: float) -> void:
-	if ready_done and transcript.visible and not chat_pinned and not prompt_box.has_focus() and Time.get_ticks_msec() - last_message_ms > 12000:
+	if not ready_done: return
+	refresh_chat_actions()
+	if not transcript.visible or chat_pinned or prompt_box.has_focus() or ai.busy or awaiting_key: return
+	var bar: VScrollBar = transcript.get_v_scroll_bar()
+	if chat_panel.get_global_rect().has_point(get_global_mouse_position()) or bar.value < bar.max_value - bar.page - 2.0:
+		last_message_ms = Time.get_ticks_msec()
+	elif Time.get_ticks_msec() - last_message_ms > 12000:
 		transcript.hide()
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if not event is InputEventKey or not event.pressed or event.echo:
+func refresh_chat_actions() -> void:
+	var state: String = "%s|%s|%s|%s" % [sim.paused, ai.busy, not ai.endpoint.is_empty() and not ai.model.is_empty(), awaiting_key]
+	if state == previous_action_state: return
+	previous_action_state = state
+	connection_hint.text = "密钥输入" if awaiting_key else ("等待模型" if ai.busy else ("模型已配置" if not ai.endpoint.is_empty() and not ai.model.is_empty() else "本地模式"))
+	actions.clear()
+	if awaiting_key:
+		actions.add_text("密钥仅用于本次运行。Esc 取消输入。")
+		return
+	if ai.busy:
+		add_chat_link("取消等待", "/取消")
+	else:
+		add_chat_link("继续仿真" if sim.paused else "暂停仿真", "/继续" if sim.paused else "/暂停")
+		add_chat_link("距离曲线", "/图表 距离")
+	add_chat_link("查看数据", "/数据")
+	add_chat_link("命令帮助", "/帮助")
+
+func add_chat_link(label: String, command: String) -> void:
+	actions.push_color(Color("a8c8f8"))
+	actions.push_meta(command)
+	actions.add_text(label)
+	actions.pop()
+	actions.pop()
+	actions.add_text("     ")
+
+func _on_chat_action(command) -> void:
+	if awaiting_key or not command in ["/继续", "/暂停", "/图表 距离", "/数据", "/帮助", "/取消"]: return
+	local_command(command)
+	last_message_ms = Time.get_ticks_msec()
+
+func _input(event: InputEvent) -> void:
+	if not ready_done or not event is InputEventKey or not event.pressed or event.echo: return
+	if event.keycode != KEY_ESCAPE and event.keycode != KEY_TAB: return
+	if event.keycode == KEY_TAB:
+		chat_pinned = not transcript.visible
+		transcript.visible = chat_pinned
+		if not chat_pinned: prompt_box.release_focus()
+		get_viewport().set_input_as_handled()
 		return
 	if event.keycode == KEY_ESCAPE:
 		if awaiting_key:
@@ -359,14 +480,14 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		prompt_box.release_focus()
 		transcript.hide()
 		chat_pinned = false
-		return
+		get_viewport().set_input_as_handled()
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo: return
 	if prompt_box.has_focus():
 		return
 	match event.keycode:
-		KEY_ENTER: prompt_box.grab_focus()
-		KEY_TAB:
-			chat_pinned = not chat_pinned
-			transcript.visible = chat_pinned
+		KEY_ENTER, KEY_KP_ENTER: prompt_box.grab_focus()
 		KEY_SPACE: run_tool("set_paused", {"paused": not sim.paused}, false)
 		KEY_R: run_tool("create_experiment", {"mode": sim.mode}, false)
 		KEY_F11:
@@ -375,9 +496,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 func log_message(who: String, text: String) -> void:
 	if transcript.get_total_character_count() > 40000:
+		retire_live_chart()
 		transcript.clear()
-		chart_embedded = false
-	transcript.add_text(who + "  ·  " + ai.scrub(text) + "\n\n")
+	transcript.push_color(Color("e9b872") if who.begins_with("已拒绝") else (Color("b0bbca") if who == "你" else Color("a6c6f8")))
+	transcript.add_text(ai.scrub(who))
+	transcript.pop()
+	transcript.add_text("   " + ai.scrub(text) + "\n\n")
 	transcript.show()
 	last_message_ms = Time.get_ticks_msec()
 

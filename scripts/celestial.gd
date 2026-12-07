@@ -8,6 +8,8 @@ const CloudShader = preload("res://shaders/clouds.gdshader")
 const RingShader = preload("res://shaders/rings.gdshader")
 var materials: Array = []
 var atmosphere_materials: Array = []
+var cloud_materials: Array = []
+var primary_star: Node3D
 var planet_materials: Array = []
 var ring_materials: Array = []
 var quality: String = "high"
@@ -28,12 +30,16 @@ func sphere(radius: float, segments: int = 128) -> MeshInstance3D:
 func clear() -> void:
 	materials.clear()
 	atmosphere_materials.clear()
+	cloud_materials.clear()
+	primary_star = null
 	planet_materials.clear()
 	ring_materials.clear()
 
 func make_body(name: String, radius: float, star: bool = false, variant: int = 0) -> MeshInstance3D:
 	var node = sphere(radius, 160 if quality == "ultra" else 96)
 	if star:
+		if variant == 0:
+			primary_star = node
 		var sun = ShaderMaterial.new()
 		sun.shader = SunShader
 		sun.set_shader_parameter("surface_map", texture("sun.jpg"))
@@ -64,15 +70,19 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 			planet.set_shader_parameter("night_map", texture("earth_night.jpg"))
 			planet.set_shader_parameter("normal_map", texture("earth_normal.png"))
 			planet.set_shader_parameter("specular_map", texture("earth_specular.png"))
-			var cloud = sphere(radius * 1.007, 96)
+			var cloud_texture := texture("earth_clouds.jpg")
+			planet.set_shader_parameter("cloud_map", cloud_texture)
+			var cloud = sphere(radius * 1.005, 160 if quality == "ultra" else 96)
 			var c = ShaderMaterial.new()
 			c.shader = CloudShader
-			c.set_shader_parameter("cloud_map", texture("earth_clouds.jpg"))
+			c.set_shader_parameter("cloud_map", cloud_texture)
+			c.render_priority = 1
+			cloud_materials.append({"material": c, "node": node})
 			cloud.material_override = c
 			cloud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			node.add_child(cloud)
 			materials.append(c)
-			add_atmosphere(node, radius, Vector3(0.18, 0.43, 1.0))
+			add_atmosphere(node, radius, Vector3(0.082, 0.36, 1.0))
 		elif name == "火星":
 			add_atmosphere(node, radius, Vector3(0.9, 0.32, 0.12), 0.20)
 		elif name == "土星":
@@ -80,10 +90,14 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 			rings.mesh = ring_mesh(radius * 1.28, radius * 2.35)
 			var r = ShaderMaterial.new()
 			r.shader = RingShader
-			r.set_shader_parameter("ring_map", texture("saturn_ring.png"))
+			var ring_texture := texture("saturn_ring.png")
+			r.set_shader_parameter("ring_map", ring_texture)
+			planet.set_shader_parameter("ring_shadow_map", ring_texture)
+			planet.set_shader_parameter("ring_shadow", true)
 			rings.material_override = r
 			rings.rotation_degrees.z = 26.7
 			rings.rotation_degrees.x = 22.0
+			planet.set_shader_parameter("ring_plane_normal", rings.transform.basis.y.normalized())
 			rings.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			r.set_shader_parameter("radius", radius)
 			ring_materials.append({"material": r, "node": node})
@@ -94,9 +108,13 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 	return node
 
 func add_atmosphere(parent: Node3D, radius: float, color: Vector3, strength: float = 1.0) -> void:
-	var shell = sphere(radius * 1.065, 96)
+	var shell_scale := 1.024 if strength >= 1.0 else 1.032
+	var shell = sphere(radius * shell_scale, 160 if quality == "ultra" else 96)
 	var m = ShaderMaterial.new()
 	m.shader = AtmosphereShader
+	m.render_priority = 2
+	m.set_shader_parameter("shell_scale", shell_scale)
+	m.set_shader_parameter("scale_height", 0.005 if strength >= 1.0 else 0.007)
 	m.set_shader_parameter("radius", radius)
 	m.set_shader_parameter("rayleigh", color * strength)
 	shell.material_override = m
@@ -108,15 +126,18 @@ func update(time: float) -> void:
 	for m in materials:
 		if m.shader != RingShader:
 			m.set_shader_parameter("visual_time", time)
+	var sun_center := primary_star.global_position if is_instance_valid(primary_star) and primary_star.is_inside_tree() else Vector3.ZERO
+	for item in cloud_materials:
+		item.material.set_shader_parameter("sun_direction", (sun_center - item.node.global_position).normalized())
 	for item in planet_materials:
-		item.material.set_shader_parameter("sun_direction", -item.node.position.normalized())
+		item.material.set_shader_parameter("sun_direction", (sun_center - item.node.global_position).normalized())
 	for item in atmosphere_materials:
-		item.material.set_shader_parameter("center", item.node.position)
-		item.material.set_shader_parameter("sun_direction", -item.node.position.normalized())
+		item.material.set_shader_parameter("center", item.node.global_position)
+		item.material.set_shader_parameter("sun_direction", (sun_center - item.node.global_position).normalized())
 		item.material.set_shader_parameter("sample_count", 24 if quality == "ultra" else (12 if quality == "high" else 6))
 	for item in ring_materials:
-		item.material.set_shader_parameter("center", item.node.position)
-		item.material.set_shader_parameter("sun_direction", -item.node.position.normalized())
+		item.material.set_shader_parameter("center", item.node.global_position)
+		item.material.set_shader_parameter("sun_direction", (sun_center - item.node.global_position).normalized())
 
 func ring_mesh(inner: float, outer: float) -> ArrayMesh:
 	var vertices = PackedVector3Array()

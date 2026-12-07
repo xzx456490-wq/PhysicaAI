@@ -26,7 +26,7 @@ Read README.md, docs/项目计划书.md, docs/测试与验收报告.md and docs/
 
 Inspect OS, architecture, Godot version and actual renderer before claiming the app can run. For a fresh checkout use tools/bootstrap_godot.py and tools/dev.py; Linux needs a Linux Godot binary, not the ignored local Mac app.
 
-Run checks appropriate to the change. Physics/tool/storage changes use `python3 tools/dev.py test`; HTTP/client changes additionally use `python3 tools/dev.py api-test`. Visual changes need actual native screenshots and actual completed-draw-frame measurement via tests/visual_test.gd. Initial import of 8K textures with high-quality BPTC/ASTC+mipmaps takes time; preserve those settings.
+Run checks appropriate to the change. Physics/tool/storage changes use `python3 tools/dev.py test`; HTTP/client changes additionally use `python3 tools/dev.py api-test`. Visual changes need actual native screenshots and actual completed-draw-frame measurement via tests/visual_test.gd. Shipped texture sources have a maximum edge of 4096 px; preserve high-quality BPTC/ASTC and mipmaps.
 
 A headless physics pass does not validate the visual result. Cloud Linux/Vulkan measurements do not validate macOS/Metal, M5 performance or Windows runtime behavior. Report these separately. Current local evidence is in records/; historical measurements are not proof of later changes.
 

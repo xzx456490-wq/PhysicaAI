@@ -7,7 +7,7 @@
 - Godot 4.5.2 标准版 + GDScript，无 Python / Web 后端运行依赖。
 - 三维场景铺满窗口；唯一应用界面是最下方聊天框。设置、实验控制和图表均留在此框中。
 - 真实五天体引力、八字三体、Godot刚体碰撞/摩擦、双摆、Lorenz；实际数据、存档和Markdown/CSV报告。
-- Forward+、原生Metal优先、8K天体及银河纹理、GPU压缩+mipmap、自定义太阳/日冕/大气/云层/星环/天空/轨迹Shader。
+- Forward+、原生Metal优先、最高 4K 的天体及银河纹理、GPU压缩+mipmap、自定义太阳/日冕/大气/云层/星环/天空/轨迹Shader。
 - 模型服务完全可配置，密钥只在当前进程内存。当前验证过的是本机HTTP工具协议夹具，尚未联调真实大模型。
 
 ## 用户必须保留的要求
@@ -34,7 +34,7 @@ python3 tools/dev.py api-test
 
 安装脚本只下载官方固定版本到忽略的`.tools/`，使用固定SHA256校验；macOS与Linux x86_64/arm64受支持。若环境已有Godot，可用环境变量`GODOT_BIN`指定其可执行文件。Windows需要自行安装官方Godot并设置此变量。
 
-初次导入8K纹理时，会生成高质量BPTC/ASTC与mipmap，需要较多CPU时间。等待完成，不要通过删除贴图、关闭mipmap或换Compatibility来伪造成功。后续未改资源的导入会复用缓存。
+初次导入最高 4K 的纹理时，会生成高质量BPTC/ASTC与mipmap，需要较多CPU时间。等待完成，不要通过删除贴图、关闭mipmap或换Compatibility来伪造成功。后续未改资源的导入会复用缓存。
 
 网络使用环境配置的代理；仅在确认代理不可用时可显式使用bootstrap的`--direct`。不要读取其他项目的.env或模型密钥。
 

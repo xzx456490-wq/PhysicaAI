@@ -6,9 +6,10 @@ var sampling: bool = false
 var last_frame_usec: int = 0
 
 func _ready() -> void:
+	RenderingServer.frame_post_draw.connect(_record_rendered_frame)
 	call_deferred("run")
 
-func _process(_dt: float) -> void:
+func _record_rendered_frame() -> void:
 	if sampling:
 		var now: int = Time.get_ticks_usec()
 		if last_frame_usec > 0: frame_times.append((now - last_frame_usec) / 1000.0)
@@ -24,9 +25,19 @@ func capture(name: String) -> void:
 	var err: int = image.save_png("res://records/" + name + ".png")
 	check("原生窗口截图 " + name, err == OK and image.get_width() > 1000, {"width": image.get_width(), "height": image.get_height()})
 
+func controls_confined_to_chat() -> bool:
+	# Compose and inline buttons belong to this panel. Offscreen chart nodes
+	# in their own SubViewport are not window controls.
+	for kind in ["BaseButton", "LineEdit", "TextEdit", "RichTextLabel", "Panel", "PanelContainer"]:
+		for node in app.find_children("*", kind, true, false):
+			if node.get_viewport() == app.get_viewport() and node.is_visible_in_tree() and node != app.chat_panel and not app.chat_panel.is_ancestor_of(node):
+				return false
+	return app.chat_panel.is_visible_in_tree() and app.chat_panel.is_ancestor_of(app.prompt_box) and app.chat_panel.is_ancestor_of(app.transcript)
+
 func run() -> void:
 	await get_tree().create_timer(1.0).timeout
-	check("初始屏幕仅底部聊天输入框", not app.transcript.visible and app.viewport_box.get_rect().size == app.size and app.find_children("*", "Button", true, false).is_empty())
+	check("初始屏幕仅底部聊天输入框", not app.transcript.is_visible_in_tree() and app.viewport_box.get_rect().size == app.size and controls_confined_to_chat() and app.chat_panel.get_global_rect().get_center().y > app.size.y * 0.75)
+	check("默认进入地球近轨且相机在地表之外", app.lab.orbital_closeup and app.lab.focus_id == 1 and app.lab.camera.position.distance_to(app.lab.bodies_visual[1].position) > app.lab.focus_radius)
 	for mode in app.Simulation.MODES:
 		app.prompt_box.text_submitted.emit("/实验 " + mode)
 		check("通过唯一聊天框切换 " + mode, app.sim.mode == mode)
@@ -40,16 +51,31 @@ func run() -> void:
 		app.run_tool("set_time_scale", {"scale": 1.0}, false)
 	app.submit_chat("/实验 orbit")
 	app.submit_chat("/暂停")
-	check("聊天暂停命令实际暂停", app.sim.paused)
+	check("聊天暂停实际生效并产生底部回执", app.sim.paused and app.last_status == "已执行 · 仿真状态" and "仿真已暂停" in app.transcript.get_parsed_text())
+	var rotate = InputEventMouseMotion.new()
+	rotate.button_mask = MOUSE_BUTTON_MASK_RIGHT
+	rotate.relative = Vector2(40, 20)
+	var visual_only_state: Dictionary = app.sim.snapshot()
+	app.submit_chat("/聚焦 太阳")
+	check("聊天聚焦进入可中断飞行", app.lab.flight_start_us >= 0 and app.lab.focus_id == 0 and visual_only_state == app.sim.snapshot())
+	app.viewport_box.gui_input.emit(rotate)
+	check("右拖中断飞行且不影响物理", app.lab.flight_start_us < 0 and visual_only_state == app.sim.snapshot())
+	app.submit_chat("/近轨")
+	check("近轨入口回到地球，镜头不改写仿真", app.lab.orbital_closeup and app.lab.focus_id == 1 and "地球近轨视角" in app.transcript.get_parsed_text() and visual_only_state == app.sim.snapshot())
+	var day_heading: float = app.lab.azimuth
+	app.submit_chat("/近轨 黄昏")
+	check("黄昏使用不同观察角，不改变真实太阳或地球状态", app.lab.orbital_closeup and app.lab.focus_id == 1 and absf(app.lab.azimuth - day_heading) > 0.2 and "黄昏" in app.transcript.get_parsed_text() and visual_only_state == app.sim.snapshot())
+	app.submit_chat("/聚焦 地球")
+	var deadline: int = Time.get_ticks_msec() + 12000
+	while app.lab.flight_start_us >= 0 and Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+	check("暂停中仍完成飞行并回到完整球面", app.lab.flight_start_us < 0 and not app.lab.orbital_closeup and app.lab.focus_id == 1 and visual_only_state == app.sim.snapshot())
 	var before: Vector3 = app.lab.camera.position
 	var wheel = InputEventMouseButton.new()
 	wheel.button_index = MOUSE_BUTTON_WHEEL_UP
 	wheel.pressed = true
 	app.viewport_box.gui_input.emit(wheel)
 	check("视口滚轮真实缩放相机", app.lab.camera.position.distance_to(before) > 0.001)
-	var rotate = InputEventMouseMotion.new()
-	rotate.button_mask = MOUSE_BUTTON_MASK_RIGHT
-	rotate.relative = Vector2(40, 20)
 	before = app.lab.camera.position
 	app.viewport_box.gui_input.emit(rotate)
 	check("视口右键真实旋转相机", app.lab.camera.position.distance_to(before) > 0.1)
@@ -69,6 +95,17 @@ func run() -> void:
 	check("暂停拖动实际修改位置", app.sim.bodies[1].p != previous)
 	app.submit_chat('/工具 {"name":"modify_property","arguments":{"id":1,"property":"mass","value":0.000006}}')
 	check("聊天工具命令实际修改质量", is_equal_approx(app.sim.bodies[1].m, 0.000006))
+	var checked_state: Dictionary = app.sim.snapshot()
+	var rejected: Dictionary = app.run_tool("modify_property", {"id": 1, "property": "mass", "value": -1.0})
+	check("拒绝非法质量，状态无污染且底部聊天显示原因", not rejected.ok and rejected.has("error") and str(rejected.error) in app.transcript.get_parsed_text() and checked_state == app.sim.snapshot() and controls_confined_to_chat())
+	app.actions.meta_clicked.emit("/数据")
+	check("点击聊天内测量产生真实采样数", app.last_status == "已执行 · 读取测量" and app.transcript.is_visible_in_tree() and ("共采集 %d 条" % app.sim.samples) in app.transcript.get_parsed_text() and controls_confined_to_chat() and app.chat_panel.is_ancestor_of(app.actions))
+	var escape := InputEventKey.new()
+	escape.keycode = KEY_ESCAPE
+	escape.pressed = true
+	Input.parse_input_event(escape)
+	await get_tree().process_frame
+	check("Esc收起回复和操作区，仍保留底部输入", not app.transcript.is_visible_in_tree() and not app.actions.is_visible_in_tree() and app.prompt_box.is_visible_in_tree() and controls_confined_to_chat())
 	app.submit_chat("/保存 桌面测试")
 	app.submit_chat("/实验 双摆")
 	app.submit_chat("/载入 桌面测试")
@@ -86,16 +123,19 @@ func run() -> void:
 	if not frame_times.is_empty():
 		var total: float = 0.0
 		for duration in frame_times: total += duration
-		check("M5沉浸式Lorenz渲染短测", true, {"frames": frame_times.size(), "mean_ms": total / frame_times.size(), "p95_ms": frame_times[int(frame_times.size() * 0.95)], "note": "4秒后台窗口样本；不代表重负载或电池测试"})
+		var mean_ms: float = total / frame_times.size()
+		check("Lorenz原生窗口实际绘制短测", true, {"frame_intervals": frame_times.size(), "mean_fps": 1000.0 / mean_ms, "mean_ms": mean_ms, "p95_ms": frame_times[mini(frame_times.size() - 1, ceili(frame_times.size() * 0.95) - 1)], "note": "frame_post_draw 的真实时间间隔；不代表重负载或电池测试"})
+	else:
+		check("Lorenz原生窗口实际绘制短测", false, "未采集到已绘制帧间隔")
 	app.submit_chat("/图表 距离")
 	await get_tree().create_timer(0.3).timeout
 	await capture("desktop_chat_chart")
-	check("实时图表只显示在聊天回复内", app.chart_embedded and app.transcript.visible)
+	check("实时图表只显示在聊天回复内", app.chart_embedded and app.live_chart_paragraph >= 0 and app.transcript.is_visible_in_tree() and controls_confined_to_chat())
 	app.transcript.hide()
 	DisplayServer.window_set_size(Vector2i(1150, 760))
 	await get_tree().create_timer(0.5).timeout
 	await capture("desktop_minimum")
-	check("最小窗口三维视口仍铺满且只有聊天框", app.viewport_box.get_rect().size == app.size and app.chat_panel.global_position.y > app.size.y * 0.6)
+	check("最小窗口三维视口仍铺满且只有聊天框", app.viewport_box.get_rect().size == app.size and app.chat_panel.global_position.y > app.size.y * 0.6 and controls_confined_to_chat())
 	var failures: int = results.filter(func(row): return not row.passed).size()
-	app.Storage.write_json("res://records/desktop-test-results.json", {"engine": Engine.get_version_info().string, "renderer": RenderingServer.get_video_adapter_name(), "results": results, "failures": failures})
+	app.Storage.write_json("res://records/desktop-test-results.json", {"engine": Engine.get_version_info().string, "platform": OS.get_name(), "driver": RenderingServer.get_current_rendering_driver_name(), "method": RenderingServer.get_current_rendering_method(), "renderer": RenderingServer.get_video_adapter_name(), "results": results, "failures": failures})
 	get_tree().quit(1 if failures else 0)

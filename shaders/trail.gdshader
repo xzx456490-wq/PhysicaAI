@@ -1,15 +1,19 @@
 shader_type spatial;
 render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled;
+uniform float view_opacity : hint_range(0.0, 1.0) = 1.0;
+
 void vertex() {
-	vec3 world=(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz;
-	vec3 tangent=normalize(MODEL_NORMAL_MATRIX*NORMAL);
-	vec3 view_direction=normalize(CAMERA_POSITION_WORLD-world);
-	vec3 side=normalize(cross(tangent,view_direction));
-	float width=clamp(distance(CAMERA_POSITION_WORLD,world)*0.00065,0.0004,0.045);
-	VERTEX+=(inverse(MODEL_MATRIX)*vec4(side*UV.x*width,0.0)).xyz;
+	// Expand the actual integrated centreline in pixels. Project the tangent as a
+	// direction (w=0) so radial segments narrow continuously without NaNs.
+	vec4 clip = PROJECTION_MATRIX * MODELVIEW_MATRIX * vec4(VERTEX, 1.0);
+	vec4 along = PROJECTION_MATRIX * MODELVIEW_MATRIX * vec4(NORMAL, 0.0);
+	vec2 dir = (along.xy * clip.w - clip.xy * along.w) * VIEWPORT_SIZE;
+	vec2 side = vec2(-dir.y, dir.x) * inversesqrt(max(dot(dir, dir), 0.00000001));
+	clip.xy += side * UV.x * 2.0 * 1.35 * clip.w / VIEWPORT_SIZE;
+	POSITION = clip;
 }
 void fragment() {
-	float edge=1.0-smoothstep(0.15,1.0,abs(UV.x));
-	ALBEDO=COLOR.rgb*2.0;
-	ALPHA=COLOR.a*edge*0.8;
+	float edge = 1.0 - smoothstep(0.10, 1.0, abs(UV.x));
+	ALBEDO = COLOR.rgb * 1.7;
+	ALPHA = COLOR.a * edge * view_opacity;
 }

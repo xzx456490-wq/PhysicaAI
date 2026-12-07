@@ -30,6 +30,20 @@ var focus_radius: float = 0.1
 var quality: String = "high"
 var visual_time: float = 0.0
 var trail_material: ShaderMaterial
+# Presentation state only: no camera, time or trail setting writes to the integrator.
+var orbital_closeup := false
+var overview_composed := false
+var flight_start_us := -1
+const FLIGHT_SECONDS := 1.1
+var start_pivot := Vector3.ZERO
+var start_angles := Vector2.ZERO
+var start_distance := 18.0
+var start_frame := Vector3.ZERO
+var shown_pivot := Vector3.ZERO
+var shown_angles := Vector2.ZERO
+var shown_distance := 18.0
+var shown_frame := Vector3.ZERO
+var art_clock_us := 0
 
 func _ready() -> void:
 	var env = WorldEnvironment.new()
@@ -98,12 +112,16 @@ func _ready() -> void:
 	make_grid()
 	update_camera()
 
-func _process(delta: float) -> void:
-	visual_time += delta
+func _process(_delta: float) -> void:
+	# Wall time, independent of simulation speed/pause; reset to a local origin for shader precision.
+	var now := Time.get_ticks_usec()
+	if art_clock_us == 0: art_clock_us = now
+	visual_time = float(now - art_clock_us) / 1000000.0
 	if sim != null and sim.mode in ["orbit", "three_body"]:
 		celestial.update(visual_time)
 		if focus_id >= 0 and focus_id < bodies_visual.size():
 			target = bodies_visual[focus_id].position
+		if focus_id >= 0 or flight_start_us >= 0:
 			update_camera()
 
 func set_quality(level: String) -> void:
@@ -116,25 +134,83 @@ func set_quality(level: String) -> void:
 	sun_light.shadow_enabled = level != "eco"
 	celestial.update(visual_time)
 
+func start_flight() -> void:
+	start_pivot = shown_pivot
+	start_angles = shown_angles
+	start_distance = shown_distance
+	start_frame = shown_frame
+	flight_start_us = Time.get_ticks_usec()
+
+func sun_heading(id: int) -> float:
+	var direction: Vector3 = bodies_visual[0].position - bodies_visual[id].position
+	return atan2(direction.x, direction.z) if direction.length_squared() > 1e-10 else -1.2
+
 func focus_body(id: int) -> bool:
 	if not sim.mode in ["orbit", "three_body"] or id < 0 or id >= bodies_visual.size():
 		return false
+	start_flight()
+	orbital_closeup = false
+	overview_composed = false
 	focus_id = id
 	focus_radius = sim.bodies[id].radius * 2.0
 	target = bodies_visual[id].position
-	distance = focus_radius * (7.0 if sim.bodies[id].name == "土星" else 4.0)
-	var sun_direction: Vector3 = -target.normalized()
-	azimuth = atan2(sun_direction.x, sun_direction.z) + 0.7 if target.length() > 0.001 else -0.55
-	elevation = 0.25
+	distance = focus_radius * (7.0 if sim.bodies[id].name == "土星" else 3.8)
+	azimuth = sun_heading(id) + 0.7
+	elevation = 0.24
 	update_camera()
 	return true
 
+# Explicit horizon study, separate from full-disc focus and independent of display resolution.
+func near_earth(animate: bool = true, dusk: bool = false) -> bool:
+	if sim.mode != "orbit": return false
+	for id in mini(sim.bodies.size(), bodies_visual.size()):
+		if sim.bodies[id].name != "地球": continue
+		if animate: start_flight()
+		else: flight_start_us = -1
+		focus_id = id
+		focus_radius = sim.bodies[id].radius * 2.0
+		target = bodies_visual[id].position
+		distance = focus_radius * 1.52
+		orbital_closeup = true
+		overview_composed = false
+		azimuth = 1.42 if dusk else 1.04 # offset from current sun-facing longitude
+		elevation = 0.20
+		update_camera()
+		return true
+	return false
+
 func overview() -> void:
+	start_flight()
 	focus_id = -1
+	orbital_closeup = false
 	focus_radius = 0.1
 	target = Vector3.ZERO
-	distance = 115.0 if sim.mode == "orbit" else 18.0
-	elevation = 0.65
+	distance = 18.0
+	azimuth = 0.82
+	elevation = 0.42
+	overview_composed = sim.mode in ["orbit", "three_body"] and not bodies_visual.is_empty()
+	if overview_composed:
+		# Fit an envelope around measured extents, not an invented orbit.
+		if sim.mode == "orbit": target = bodies_visual[0].position
+		var horizontal := 1.0
+		var height := 0.0
+		for i in bodies_visual.size():
+			var relative: Vector3 = bodies_visual[i].position - target
+			var radius: float = sim.bodies[i].radius * (4.7 if sim.bodies[i].name == "土星" else 2.0)
+			horizontal = maxf(horizontal, Vector2(relative.x, relative.z).length() + radius)
+			height = maxf(height, absf(relative.y) + radius)
+			for position_sample: Vector3 in paths[i]:
+				var v: Vector3 = position_sample - target
+				horizontal = maxf(horizontal, Vector2(v.x, v.z).length())
+				height = maxf(height, absf(v.y))
+		var view := get_viewport().get_visible_rect().size
+		var half_y := tan(deg_to_rad(camera.fov * 0.5))
+		var half_x := half_y * view.x / maxf(1.0, view.y)
+		var side_limit := Vector2(1.0 / maxf(0.05, half_x), cos(elevation)).length()
+		var vertical_limit := Vector2(sin(elevation) / half_y, cos(elevation)).length()
+		distance = maxf(5.0, horizontal * maxf(side_limit, vertical_limit) + height / half_y) * 1.08
+	else:
+		flight_start_us = -1
 	update_camera()
 
 func material(color: Color, emissive: bool = false) -> StandardMaterial3D:
@@ -193,6 +269,9 @@ func clear_objects() -> void:
 	trail_node.mesh = null
 	selected_id = -1
 	focus_id = -1
+	orbital_closeup = false
+	overview_composed = false
+	flight_start_us = -1
 
 func setup() -> void:
 	clear_objects()
@@ -222,7 +301,7 @@ func setup() -> void:
 	grid_node.visible = sim.mode == "rigid"
 	environment.ambient_light_energy = 0.035 if sim.mode in ["orbit", "three_body"] else 0.35
 	if sim.mode == "orbit":
-		focus_body(1)
+		near_earth(false)
 	update_camera()
 
 func rebuild_visuals() -> void:
@@ -480,11 +559,57 @@ func line_mesh(lines: Array, colors: Array) -> ImmediateMesh:
 	return mesh
 
 func update_camera() -> void:
-	camera.position = target + Vector3(sin(azimuth) * cos(elevation), sin(elevation), cos(azimuth) * cos(elevation)) * distance
-	camera.look_at(target, Vector3.UP)
+	var bearing := azimuth
+	var framing := Vector3.ZERO # yaw, pitch and roll relative to the body-centred view
+	if orbital_closeup and focus_id >= 0 and focus_id < bodies_visual.size():
+		bearing += sun_heading(focus_id)
+		var limb_angle := asin(clampf(focus_radius / maxf(distance, 0.001), 0.0, 0.999))
+		framing = Vector3(limb_angle * -0.26, limb_angle * 0.62, limb_angle * 0.16)
+	elif overview_composed:
+		# Aim slightly below the envelope so no outer trail is hidden by the bottom composer.
+		framing.y = -0.065
+	shown_pivot = target
+	shown_angles = Vector2(bearing, elevation)
+	shown_distance = distance
+	shown_frame = framing
+	if flight_start_us >= 0:
+		var elapsed := float(Time.get_ticks_usec() - flight_start_us) / 1000000.0
+		var t := smoothstep(0.0, FLIGHT_SECONDS, elapsed)
+		shown_pivot = start_pivot.lerp(target, t)
+		shown_angles = Vector2(lerp_angle(start_angles.x, bearing, t), lerpf(start_angles.y, elevation, t))
+		# Logarithmic dolly plus clearance while crossing the space between bodies.
+		shown_distance = exp(lerpf(log(maxf(0.001, start_distance)), log(maxf(0.001, distance)), t))
+		shown_distance += start_pivot.distance_to(target) * 0.34 * sin(PI * t)
+		shown_frame = start_frame.lerp(framing, t)
+		if elapsed >= FLIGHT_SECONDS: flight_start_us = -1
+	var a := shown_angles.x
+	var e := shown_angles.y
+	camera.position = shown_pivot + Vector3(sin(a) * cos(e), sin(e), cos(a) * cos(e)) * shown_distance
+	camera.look_at(shown_pivot, Vector3.UP)
+	camera.rotate_object_local(Vector3.UP, shown_frame.x)
+	camera.rotate_object_local(Vector3.RIGHT, shown_frame.y)
+	camera.rotate_object_local(Vector3.BACK, shown_frame.z)
+	# The history is still sampled in a closeup, but it shouldn't stripe the photographed surface.
+	var close_fade := smoothstep(0.0, 0.45, absf(shown_frame.y))
+	trail_material.set_shader_parameter("view_opacity", lerpf(1.0, 0.18, close_fade))
+
+func interrupt_flight() -> void:
+	if flight_start_us < 0: return
+	flight_start_us = -1
+	focus_id = -1
+	orbital_closeup = false
+	overview_composed = false
+	focus_radius = 0.1
+	# Keep the exact drawn eye and sightline; don't jump to the previous destination.
+	distance = shown_distance
+	var back := camera.basis.z.normalized()
+	target = camera.position - back * distance
+	azimuth = atan2(back.x, back.z)
+	elevation = asin(clampf(back.y, -0.9999, 0.9999))
 
 func handle_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
+		if event.pressed: interrupt_flight()
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			distance = maxf(focus_radius * 1.12 if focus_id >= 0 else 0.3, distance * 0.9)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -493,12 +618,20 @@ func handle_input(event: InputEvent) -> void:
 			dragging = event.pressed
 			if event.pressed:
 				pick(event.position)
+				if event.double_click and selected_id >= 0:
+					dragging = false
+					focus_body(selected_id)
 		update_camera()
 	if event is InputEventMouseMotion:
 		if event.button_mask & MOUSE_BUTTON_MASK_RIGHT:
-			azimuth -= event.relative.x * 0.007
-			elevation = clampf(elevation + event.relative.y * 0.007, -1.45, 1.45)
+			interrupt_flight()
+			var sensitivity := 0.012 if orbital_closeup else 0.007
+			azimuth -= event.relative.x * sensitivity
+			elevation = clampf(elevation + event.relative.y * sensitivity, -1.45, 1.45)
 		elif event.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
+			# Rebase the oblique shot before panning so the first drag doesn't snap the view.
+			if (orbital_closeup or overview_composed) and flight_start_us < 0: start_flight()
+			interrupt_flight()
 			focus_id = -1
 			target += (-camera.global_basis.x * event.relative.x + camera.global_basis.y * event.relative.y) * distance * 0.0015
 		elif dragging and sim.paused and selected_id >= 0:
@@ -518,13 +651,29 @@ func pick(screen: Vector2) -> void:
 	if not sim.mode in ["orbit", "three_body", "rigid"]:
 		return
 	var items: Array = rigids if sim.mode == "rigid" else bodies_visual
-	var best: float = 40.0
-	selected_id = -1
+	# The centre of the Earth is outside the viewport during a horizon closeup.
+	# Intersect visible spheres first; keep a small screen-space target for distant planets.
+	var origin := camera.project_ray_origin(screen)
+	var ray := camera.project_ray_normal(screen)
+	var hit_id := -1
+	var hit_depth := INF
+	var near_id := -1
+	var near_pixels := 24.0
 	for i in items.size():
-		if camera.is_position_behind(items[i].position):
-			continue
-		var d: float = screen.distance_to(camera.unproject_position(items[i].position))
-		if d < best:
-			selected_id = i
-			best = d
+		if camera.is_position_behind(items[i].position): continue
+		if sim.mode in ["orbit", "three_body"]:
+			var v: Vector3 = items[i].position - origin
+			var along := v.dot(ray)
+			var r: float = sim.bodies[i].radius * 2.0
+			var chord2 := r * r - (v - ray * along).length_squared()
+			if chord2 >= 0.0 and along > 0.0:
+				var depth := along - sqrt(chord2)
+				if depth < hit_depth:
+					hit_id = i
+					hit_depth = depth
+		var d := screen.distance_to(camera.unproject_position(items[i].position))
+		if d < near_pixels:
+			near_id = i
+			near_pixels = d
+	selected_id = hit_id if hit_id >= 0 else near_id
 	selected.emit(selected_id)
