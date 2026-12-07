@@ -48,7 +48,7 @@ var last_status: String = ""
 var chart_embedded: bool = false
 # Private to this running experiment session: never serialised or sent to the model.
 const UNDO_LIMIT := 8
-const UNDO_LABELS := {"create_experiment": "创建或重置实验", "load_experiment": "载入实验", "spawn_object": "添加物体", "remove_object": "移除天体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
+const UNDO_LABELS := {"create_experiment": "创建或重置实验", "load_experiment": "载入实验", "start_impact_demo": "撞击演示", "spawn_object": "添加物体", "remove_object": "移除天体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
 var undo_stack: Array[Dictionary] = []
 var editing_drag := false
 var drag_recorded := false
@@ -57,6 +57,7 @@ var saved_model: String = ""
 var solar_size_phrase := RegEx.new()
 var last_solar_event_id: int = 0
 var last_solar_step_issue: String = ""
+var impact_demo_previous_scale := -1.0
 
 func _ready() -> void:
 	if OS.is_debug_build() and "--desktop-smoke" in OS.get_cmdline_user_args(): solar_only = false
@@ -370,6 +371,10 @@ func resize_chat() -> void:
 func create_experiment(which: String) -> void:
 	if solar_only and which != "orbit": return
 	retire_live_chart()
+	if impact_demo_previous_scale > 0.0:
+		sim.time_scale = impact_demo_previous_scale
+		Engine.time_scale = impact_demo_previous_scale
+		impact_demo_previous_scale = -1.0
 	sim.reset(which)
 	lab.setup()
 	lab.capture_rigids()
@@ -401,7 +406,8 @@ func capture_undo(action: String) -> Dictionary:
 		native_bodies.append({"transform": body.transform, "sleeping": body.sleeping})
 	return {"action": action, "model": sim.snapshot(), "native_bodies": native_bodies,
 		"softening": sim.softening, "sample_clock": sample_clock, "paths": packed_paths, "tick": lab.tick,
-		"view": lab.capture_view(), "selected": selected_id, "chart": chart.metric, "embedded": chart_embedded}
+		"view": lab.capture_view(), "selected": selected_id, "chart": chart.metric, "embedded": chart_embedded,
+		"impact_demo_previous_scale": impact_demo_previous_scale}
 
 func commit_undo(entry: Dictionary) -> void:
 	# A reset/load can be an actual no-op on an untouched, already matching experiment.
@@ -422,6 +428,7 @@ func undo_last() -> Dictionary:
 	retire_live_chart()
 	sim.restore(entry.model)
 	sim.softening = entry.softening
+	impact_demo_previous_scale = entry.get("impact_demo_previous_scale", -1.0)
 	Engine.time_scale = sim.time_scale
 	lab.setup()
 	if sim.mode == "rigid":
@@ -576,7 +583,7 @@ func local_command(text: String) -> void:
 	match command:
 		"/帮助":
 			if solar_only:
-				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/预演 地球 90 太阳：复制当前场景计算，不改现场。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
+				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/撞击演示：查看三天体碰撞演示及确认说明。\n/预演 地球 90 太阳：复制当前场景计算，不改现场。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
 				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
@@ -629,6 +636,12 @@ func local_command(text: String) -> void:
 				log_message("Physica", "用法：/预演 天体名 天数 参照天体名，例如 /预演 地球 90 太阳。")
 			else:
 				run_tool("preview_orbits", {"name": parts[1], "duration_days": parts[2].to_float(), "reference_name": parts[3]})
+		"/撞击演示":
+			if not solar_only: return
+			if parts.size() == 2 and parts[1] == "确认":
+				start_impact_demo()
+			else:
+				log_message("撞击演示", "这是三颗假想天体的接触实验：先看一次数值碎裂，再观察碎片是否撞上第三个天体。输入 /撞击演示 确认 才会替换当前现场；可立即用 /撤销 恢复原场景、相机和采样。不改磁盘存档。")
 		"/数据": show_result("get_experiment_data", router.execute("get_experiment_data"))
 		"/图表":
 			var metric: String = parts[1] if parts.size() > 1 else "能量"
@@ -724,6 +737,38 @@ func local_command(text: String) -> void:
 
 func show_solar_limb() -> void:
 	log_message("镜头", "太阳临边视角。输入 /总览 可拉远。" if lab.solar_limb() else "当前实验没有可观察的太阳。")
+
+func start_impact_demo() -> void:
+	var model: Dictionary = sim.impact_demo_state()
+	var validation := Storage.validate(model)
+	if not validation.is_empty():
+		log_message("撞击演示", "演示初态未通过验证，未改现场。" + validation)
+		return
+	var before := capture_undo("start_impact_demo")
+	var prior_scale: float = impact_demo_previous_scale if impact_demo_previous_scale > 0.0 else sim.time_scale
+	retire_live_chart()
+	sim.restore(model)
+	impact_demo_previous_scale = prior_scale
+	Engine.time_scale = sim.time_scale
+	lab.setup()
+	lab.freeze_rigids(sim.paused)
+	selected_id = -1
+	sample_clock = 0.0
+	reset_solar_notices()
+	chart.queue_redraw()
+	var low := Simulation.vector(sim.bodies[0].p)
+	var high := low
+	for body in sim.bodies:
+		var position := Simulation.vector(body.p)
+		low = low.min(position)
+		high = high.max(position)
+	# Reserve room to the right for the known starting drift of the three-body demo.
+	var center := (low + high) * 0.5
+	center.x = lerpf(low.x, high.x, 0.67)
+	var width := maxf(0.005, low.distance_to(high) * 1.8)
+	if not lab.impact_demo_view([center.x, center.y, center.z], width, 0.25): lab.overview()
+	commit_undo(before)
+	log_message("撞击演示", "已开始三颗假想天体的演示（%s× 慢动作），不是现实天体或实际天文预测。爆闪、喷流和余光是画面表现；只有数值积分中的碎片撞上下一目标，才会产生继发事件。Esc 收起聊天可完整看画面，/撤销 返回演示前的现场。" % solar_scalar(sim.time_scale))
 
 func show_earth_moon_view() -> void:
 	if lab.earth_moon_view():
@@ -882,14 +927,22 @@ func reset_solar_notices() -> void:
 	last_solar_event_id = 0 if sim.events.is_empty() else int(sim.events[-1].event_id)
 	last_solar_step_issue = sim.step_issue
 
+func solar_impact_line(event: Dictionary) -> String:
+	var note: String = {"capture": "%s 捕获 %s", "fragment": "%s 与 %s 碰撞并碎裂", "merge": "%s 与 %s 碰撞并合并"}.get(event.type, "%s 与 %s 发生接触")
+	var parents := PackedStringArray()
+	for id in event.get("parent_event_ids", []): parents.append("#%d" % int(id))
+	var chain := " · 第 %d 级继发：来自 %s 的碎片" % [int(event.get("generation", 1)), "、".join(parents)] if not parents.is_empty() else ""
+	var count: int = event.get("fragment_uids", []).size()
+	var ejecta := " · 生成 %d 块实体碎片" % count if count > 0 else ""
+	return "#%d · %s%s%s\n仿真累计 %s 年" % [int(event.event_id), note % [event.survivor, event.removed], chain, ejecta, solar_scalar(event.time)]
+
 func publish_solar_notices() -> void:
 	var entries := PackedStringArray()
 	for event in sim.events:
 		var event_id: int = event.event_id
 		if event_id <= last_solar_event_id: continue
 		last_solar_event_id = event_id
-		var note: String = {"capture": "%s 捕获 %s", "fragment": "%s 与 %s 碰撞并碎裂", "merge": "%s 与 %s 碰撞并合并"}.get(event.type, "%s 与 %s 发生接触")
-		entries.append((note % [event.survivor, event.removed]) + "（t = %s 年）" % solar_scalar(event.time))
+		entries.append(solar_impact_line(event))
 	if not entries.is_empty(): log_message("仿真事件", "\n".join(entries))
 	var issue: String = sim.step_issue
 	if not issue.is_empty() and issue != last_solar_step_issue:

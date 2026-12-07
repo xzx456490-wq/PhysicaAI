@@ -15,7 +15,15 @@ var trail_node: MeshInstance3D
 var grid_node: MeshInstance3D
 var bodies_visual: Array = []
 const ImpactShader = preload("res://shaders/sandbox_impact.gdshader")
+const EjectaGlintsShader = preload("res://shaders/sandbox_ejecta_glints.gdshader")
+const IMPACT_TRAIL_LIMIT := 32
+const IMPACT_TRACE_SAMPLES := 40
 var impact_effects: Array = []
+var queued_impacts: Array = []
+var impact_traces: Dictionary = {} # UID -> sampled integrator positions, never extrapolated
+var impact_trail_node: MeshInstance3D
+var impact_trail_material: ShaderMaterial
+var impact_demo_lighting := false
 var last_impact_id := 0
 var impact_clock := 0
 var previous_render_time := -1.0
@@ -138,6 +146,13 @@ func _ready() -> void:
 	trail_material.shader = preload("res://shaders/trail.gdshader")
 	trail_node.material_override = trail_material
 	add_child(trail_node)
+	impact_trail_node = MeshInstance3D.new()
+	impact_trail_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	impact_trail_material = ShaderMaterial.new()
+	impact_trail_material.shader = preload("res://shaders/trail.gdshader")
+	impact_trail_material.set_shader_parameter("overview_glow", 0.48)
+	impact_trail_node.material_override = impact_trail_material
+	add_child(impact_trail_node)
 	grid_node = MeshInstance3D.new()
 	add_child(grid_node)
 	make_grid()
@@ -146,13 +161,17 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	# Wall time, independent of simulation speed/pause; reset to a local origin for shader precision.
 	var now := Time.get_ticks_usec()
-	if not impact_effects.is_empty():
+	if not impact_effects.is_empty() or not queued_impacts.is_empty() or not impact_traces.is_empty():
 		_update_impacts(now)
 	if reveal_start_us >= 0: update_reveal(now)
 	if art_clock_us == 0: art_clock_us = now
 	visual_time = float(now - art_clock_us) / 1000000.0
 	if sim != null and sim.mode in ["orbit", "three_body"]:
 		celestial.update(visual_time)
+		if impact_demo_lighting and celestial.star_nodes.is_empty():
+			# Cinematic preview illumination, not a real star, mass or force.
+			for item in celestial.planet_materials:
+				item.material.set_shader_parameter("sun_direction", camera.global_basis.z.rotated(Vector3.UP, -0.65))
 		if focus_id >= 0 and focus_id < bodies_visual.size():
 			target = bodies_visual[focus_id].position
 		if earth_moon_composed:
@@ -755,64 +774,203 @@ func _sync_body_nodes() -> void:
 	for i in paths.size(): colors.append(trail_color(i))
 	trail_node.mesh = ribbon_mesh(paths, colors)
 
+func impact_demo_view(center_au: Array, width_au: float, heading: float = 0.0) -> bool:
+	if sim == null or sim.mode != "orbit" or center_au.size() != 3 or not is_finite(width_au) or width_au <= 0.0: return false
+	focus_id = -1
+	flight_start_us = -1
+	orbital_closeup = false
+	solar_closeup = false
+	overview_composed = false
+	earth_moon_composed = false
+	target = Simulation.vector(center_au) * WORLD_PER_AU
+	var aspect := get_viewport().get_visible_rect().size.aspect()
+	distance = maxf(0.0003, width_au * WORLD_PER_AU * 0.76 / (2.0 * tan(deg_to_rad(camera.fov*0.5)) * clampf(aspect,0.4,2.4)))
+	azimuth = heading
+	elevation = 0.17
+	impact_demo_lighting = true
+	key_light.visible = celestial.star_nodes.is_empty()
+	update_camera()
+	return true
+
 func _reset_impacts() -> void:
 	for effect in impact_effects:
 		if is_instance_valid(effect.node):
 			effect.node.visible = false
 			effect.node.queue_free()
 	impact_effects.clear()
+	queued_impacts.clear()
+	impact_traces.clear()
+	impact_trail_node.mesh = null
+	impact_demo_lighting = false
 	# A saved event log is history, not a new visible impact.
 	last_impact_id = int(sim.events.back().get("event_id", 0)) if sim != null and not sim.events.is_empty() else 0
 
+func _track_new_fragments(event: Dictionary) -> void:
+	var details: Dictionary = {}
+	var ids: Array = event.get("fragment_uids", [])
+	for part in event.get("fragment_details", []):
+		details[int(part.get("uid", -1))] = part
+	# Do not extend old trails across a new impact of the retained UID.
+	for raw_uid in ids:
+		var uid := int(raw_uid)
+		while impact_traces.size() >= IMPACT_TRAIL_LIMIT:
+			impact_traces.erase(impact_traces.keys()[0])
+		var p: Array = details.get(uid, {}).get("position_au", [])
+		impact_traces[uid] = {"points": [Simulation.vector(p)*WORLD_PER_AU] if p.size()==3 else [],
+			"end": false, "last_t": float(event.get("time", sim.time)), "age": 0.0, "generation": event.get("generation",0)}
+
+func _sample_impact_traces() -> void:
+	if impact_traces.is_empty(): return
+	var live := {}
+	for i in sim.bodies.size():
+		var uid := int(sim.bodies[i].get("uid", -1))
+		if impact_traces.has(uid): live[uid] = bodies_visual[i].position
+	for uid in impact_traces:
+		var trace: Dictionary = impact_traces[uid]
+		if not live.has(uid):
+			trace.end = true
+			continue
+		var p: Vector3 = live[uid]
+		if trace.points.is_empty():
+			trace.points.append(p)
+		elif sim.time > trace.last_t:
+			if not trace.points.back().is_equal_approx(p):
+				trace.points.append(p)
+				if trace.points.size() > IMPACT_TRACE_SAMPLES: trace.points.pop_front()
+		elif sim.time == trace.last_t and trace.points.back() != p:
+			# A user editing position is not a physical flight segment.
+			trace.points = [p]
+		trace.last_t = sim.time
+
 func _consume_impacts() -> void:
 	if sim.events.is_empty() or int(sim.events.back().get("event_id", 0)) <= last_impact_id: return
+	var now := Time.get_ticks_usec()
 	for event in sim.events:
 		var id := int(event.get("event_id", 0))
 		if id <= last_impact_id: continue
 		last_impact_id = id
-		var impact: String = event.get("type", "")
-		if impact not in ["merge", "fragment", "capture"] or not event.has("position"): continue
-		var flash := MeshInstance3D.new()
-		var radius := 0.12
-		for i in sim.bodies.size():
-			if sim.bodies[i].get("uid", -1) == event.get("survivor_uid", -2):
-				radius = maxf(radius, visual_radius(i))
-				break
-		var strength := clampf(1.0 + 0.06*log(1.0+float(event.get("impact_energy", 0.0))), 1.0, 2.0)
-		var quad := QuadMesh.new()
-		var span := maxf(radius*7.0, shown_distance*0.042) * strength
-		quad.size = Vector2.ONE * span
-		flash.mesh = quad
-		flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var m := ShaderMaterial.new()
-		m.shader = ImpactShader
-		m.set_shader_parameter("impact_kind", 1 if impact=="fragment" else (2 if impact=="capture" else 0))
-		m.set_shader_parameter("variant", float(id%97))
-		m.render_priority = 4
-		flash.material_override = m
-		add_child(flash)
-		flash.position = Simulation.vector(event.position)*5.0
-		if impact_effects.is_empty(): impact_clock=Time.get_ticks_usec()
-		impact_effects.append({"node":flash, "age":0.0, "event_id":id, "type":impact})
-		if impact_effects.size()>12:
-			var expired: Dictionary=impact_effects.pop_front()
-			expired.node.visible=false
-			expired.node.queue_free()
+		if event.get("type", "") not in ["merge", "fragment", "capture"] or not event.has("position"): continue
+		if impact_effects.is_empty(): impact_clock = now
+		_track_new_fragments(event)
+		var earliest := now
+		if int(event.get("generation", 0)) > 0:
+			# A chain resolved in one physics tick still has distinct, auditable
+			# optical flashes. Only presentation is staggered, never the solver.
+			for active in impact_effects:
+				if active.event_id in event.get("parent_event_ids", []):
+					earliest = maxi(earliest, int(active.start_us)+260000)
+			if not queued_impacts.is_empty():
+				earliest = maxi(earliest, int(queued_impacts.back().start_us)+260000)
+		if earliest <= now and queued_impacts.is_empty():
+			_draw_impact(event, now)
+		else:
+			queued_impacts.append({"event": event, "start_us": earliest})
+			if queued_impacts.size() > 12: queued_impacts.pop_front()
+
+func _draw_impact(event: Dictionary, now: int) -> void:
+	var id := int(event.event_id)
+	var kind: String = event.type
+	var center: Vector3 = Simulation.vector(event.get("contact_position", event.position)) * WORLD_PER_AU
+	var normal := Simulation.vector(event.get("contact_normal", [0.0,0.0,0.0])).normalized()
+	var approach := Simulation.vector(event.get("impact_direction", [0.0,0.0,0.0])).normalized()
+	if normal.length_squared()<0.5: normal = -approach if approach.length_squared()>0.5 else Vector3.RIGHT
+	var plane := approach - approach.dot(normal)*normal
+	var nozzle := (normal + plane*0.58).normalized()
+	var radius := 0.000012
+	for i in sim.bodies.size():
+		if sim.bodies[i].get("uid", -1) == event.get("survivor_uid", -2):
+			radius = maxf(radius, visual_radius(i))
+			break
+	var speed := float(event.get("impact_speed",0.0))
+	var intensity := clampf(0.72+0.14*log(1.0+maxf(0.0,speed)), 0.70, 1.7)
+	var span := maxf(radius*(5.2 if kind=="fragment" else 3.6),shown_distance*0.16)
+	# Do not screen-fill off-camera micro impacts, including tiny dust at overview scale.
+	span = minf(span,maxf(radius*3.0,shown_distance*0.34))
+	var anchor := Node3D.new()
+	add_child(anchor)
+	anchor.position = center
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE * span
+	var flash := MeshInstance3D.new()
+	flash.mesh = quad
+	flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var flash_mat := ShaderMaterial.new()
+	flash_mat.shader = ImpactShader
+	flash_mat.set_shader_parameter("impact_kind",1 if kind=="fragment" else (2 if kind=="capture" else 0))
+	flash_mat.set_shader_parameter("impact_axis", nozzle)
+	flash_mat.set_shader_parameter("variant",float(id % 97)*0.39)
+	flash_mat.set_shader_parameter("intensity",intensity)
+	flash_mat.render_priority = 4
+	flash.material_override = flash_mat
+	anchor.add_child(flash)
+	var sparks := MultiMeshInstance3D.new()
+	var spray := MultiMesh.new()
+	spray.transform_format = MultiMesh.TRANSFORM_3D
+	spray.use_custom_data = true
+	var grit := QuadMesh.new()
+	grit.size = Vector2.ONE * 2.0
+	spray.mesh = grit
+	spray.instance_count = (72 if kind == "fragment" else 34) if quality != "eco" else (36 if kind=="fragment" else 18)
+	spray.custom_aabb = AABB(Vector3.ONE * -span, Vector3.ONE * span * 2.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed=id*9137+53
+	var tangent := nozzle.cross(Vector3.UP if absf(nozzle.y)<0.94 else Vector3.RIGHT).normalized()
+	var binormal := nozzle.cross(tangent).normalized()
+	for i in spray.instance_count:
+		var theta := TAU*rng.randf()
+		var outward := rng.randf_range(0.23,1.0)
+		var lateral := sqrt(maxf(0.0, 1.0-outward*outward))
+		var heading := (nozzle*outward + lateral*(cos(theta)*tangent+sin(theta)*binormal)).normalized()
+		spray.set_instance_transform(i,Transform3D.IDENTITY)
+		spray.set_instance_custom_data(i,Color(heading.x*0.5+0.5,heading.y*0.5+0.5,heading.z*0.5+0.5,rng.randf()))
+	sparks.multimesh=spray
+	sparks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var sparks_mat := ShaderMaterial.new()
+	sparks_mat.shader = EjectaGlintsShader
+	sparks_mat.set_shader_parameter("effect_size",span*(0.77 if kind=="fragment" else 0.52))
+	if kind=="capture": sparks_mat.set_shader_parameter("palette",Vector3(0.62,0.36,2.05))
+	sparks_mat.render_priority=3
+	sparks.material_override=sparks_mat
+	anchor.add_child(sparks)
+	impact_effects.append({"node":anchor,"flash":flash_mat,"sparks":sparks_mat,"age":0.0,"event_id":id,"type":kind,
+		"start_us":now,"center":center,"surface_normal":normal,"axis":nozzle})
+	if impact_effects.size()>8:
+		var expired: Dictionary=impact_effects.pop_front()
+		expired.node.visible=false
+		expired.node.queue_free()
 
 func _update_impacts(now: int) -> void:
-	# Independent of sim speed / pause. Don't lose the entire flash to a single shader warm-up frame.
-	var elapsed := minf(0.12, float(now-impact_clock)/1000000.0)
+	# Don't lose an entire short exposure to one frame of shader warm-up.
+	var elapsed := clampf(float(now-impact_clock)/1000000.0,0.0,0.085)
 	impact_clock=now
-	for i in range(impact_effects.size()-1, -1, -1):
+	for i in range(impact_effects.size()-1,-1,-1):
 		var effect: Dictionary=impact_effects[i]
 		effect.age += elapsed
-		var phase: float = effect.age/1.2
-		if phase >= 1.0:
+		var phase: float = effect.age / (1.46 if effect.type=="fragment" else 0.96)
+		if phase>=1.0:
 			effect.node.visible=false
 			effect.node.queue_free()
 			impact_effects.remove_at(i)
 		else:
-			effect.node.material_override.set_shader_parameter("phase",phase)
+			effect.flash.set_shader_parameter("phase",phase)
+			effect.sparks.set_shader_parameter("phase",phase)
+	if not queued_impacts.is_empty() and now >= int(queued_impacts.front().start_us):
+		var pending: Dictionary=queued_impacts.pop_front()
+		_draw_impact(pending.event,now)
+	var lines: Array=[]
+	var colors: Array=[]
+	for uid in impact_traces.keys():
+		var trace: Dictionary=impact_traces[uid]
+		trace.age += elapsed
+		if trace.age>4.2:
+			impact_traces.erase(uid)
+			continue
+		if trace.points.size()<2: continue
+		lines.append(trace.points)
+		var glow := Color("ffc98f") if int(trace.generation)==0 else Color("ffc2a1")
+		glow.a = 1.0-smoothstep(2.2,4.2,float(trace.age))
+		colors.append(glow)
+	impact_trail_node.mesh = null if lines.is_empty() else ribbon_mesh(lines,colors)
 
 func sync_sandbox_visuals() -> void:
 	update_visuals()
@@ -843,6 +1001,7 @@ func update_visuals() -> void:
 				# Resizing changes the disc, not the observer distance.
 				focus_radius = close_radius(focus_id)
 			_consume_impacts()
+			_sample_impact_traces()
 	elif sim.mode == "lorenz":
 		for i in 2:
 			var s: Array = sim.chaos[i]
@@ -890,7 +1049,7 @@ func ribbon_mesh(lines: Array, colors: Array) -> ArrayMesh:
 			var tangent: Vector3 = points[mini(j + 1, points.size() - 1)] - points[maxi(0, j - 1)]
 			if tangent.length_squared() < 1e-15: tangent = Vector3.RIGHT
 			var c: Color = colors[i]
-			c.a = lerpf(0.02, 0.80, float(j) / (points.size() - 1))
+			c.a *= lerpf(0.02, 0.80, float(j) / (points.size() - 1))
 			for side in [-1.0, 1.0]:
 				vertices.append(points[j])
 				normals.append(tangent.normalized())
