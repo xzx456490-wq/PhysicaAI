@@ -40,38 +40,56 @@ func execute(tool_name: String, a = {}) -> Dictionary:
 	for key in schema.get("required", []):
 		if not a.has(key):
 			return fail("缺少参数: " + key)
-	var result: Dictionary = dispatch(tool_name, a)
-	audit.append({"tool": tool_name, "arguments": a.duplicate(true), "ok": result.get("ok", false), "simulation_time": app.sim.time})
+	# No await between validation, snapshot, mutation and commit, including AI tool calls.
+	var tx: Dictionary = {}
+	var result: Dictionary = dispatch(tool_name, a, tx)
+	if result.get("ok", false) and tx.has("before"):
+		app.commit_undo(tx.before)
+	# Rejected argument strings are unrestricted user/model text. Don't retain them
+	# in the audit (which can later be written into a report).
+	audit.append({"tool": tool_name, "arguments": a.duplicate(true) if result.get("ok", false) else {}, "ok": result.get("ok", false), "simulation_time": app.sim.time})
 	if audit.size() > 200:
 		audit.pop_front()
 	return result
 
-func dispatch(n: String, a: Dictionary) -> Dictionary:
+func stage(tx: Dictionary, action: String) -> void:
+	if not app.drag_checkpoint_already_taken():
+		tx.before = app.capture_undo(action)
+
+func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 	var sim = app.sim
 	match n:
 		"create_experiment":
 			if not a.mode is String or not a.mode in Simulation.MODES:
 				return fail("实验类型不支持")
+			stage(tx, n)
 			app.create_experiment(a.mode)
 			return {"ok": true, "mode": sim.mode, "objects": sim.bodies.size() if sim.mode != "rigid" else app.lab.rigids.size()}
 		"set_time_scale":
 			if not number(a.scale, 0.1, 4.0):
 				return fail("速度范围为 0.1–4")
-			sim.time_scale = a.scale
-			Engine.time_scale = a.scale
+			if sim.time_scale != float(a.scale):
+				stage(tx, n)
+				sim.time_scale = a.scale
+				Engine.time_scale = a.scale
 			return {"ok": true, "scale": sim.time_scale}
 		"set_paused":
 			if not a.paused is bool:
 				return fail("paused 必须是布尔值")
-			sim.paused = a.paused
-			app.lab.freeze_rigids(sim.paused)
+			if sim.paused != a.paused:
+				stage(tx, n)
+				sim.paused = a.paused
+				app.lab.freeze_rigids(sim.paused)
 			return {"ok": true, "paused": sim.paused}
 		"set_gravity":
 			if not number(a.value, 0.0, 30.0) or not sim.mode in ["rigid", "double_pendulum"]:
 				return fail("仅刚体/双摆支持重力，范围 0–30 m/s²")
-			sim.gravity = a.value
-			app.lab.apply_gravity()
-			sim.rebaseline()
+			if sim.gravity != float(a.value):
+				stage(tx, n)
+				sim.gravity = a.value
+				app.lab.apply_gravity()
+				app.lab.capture_rigids()
+				sim.rebaseline()
 			return {"ok": true, "gravity": sim.gravity}
 		"configure_system":
 			var bounds = {"sigma": [0.1, 30.0], "rho": [1.0, 60.0], "beta": [0.1, 8.0], "g_constant": [0.01, 100.0]}
@@ -81,8 +99,10 @@ func dispatch(n: String, a: Dictionary) -> Dictionary:
 				return fail("该参数不适用于当前实验")
 			if not number(a.value, bounds[a.property][0], bounds[a.property][1]):
 				return fail("系统参数超出范围")
-			sim.set(a.property, float(a.value))
-			sim.rebaseline()
+			if sim.get(a.property) != float(a.value):
+				stage(tx, n)
+				sim.set(a.property, float(a.value))
+				sim.rebaseline()
 			return {"ok": true, "property": a.property, "value": a.value}
 		"spawn_object":
 			if not sim.mode in ["orbit", "three_body", "rigid"]:
@@ -100,6 +120,7 @@ func dispatch(n: String, a: Dictionary) -> Dictionary:
 			if sim.mode == "rigid":
 				if app.lab.rigids.size() >= 128 or a.mass < 0.01 or a.position[1] < r:
 					return fail("刚体上限128，质量≥0.01，且物体中心不能低于地板")
+				stage(tx, n)
 				app.lab.add_rigid(a.position, a.velocity, a.mass, r, kind)
 				app.lab.capture_rigids()
 			else:
@@ -107,6 +128,7 @@ func dispatch(n: String, a: Dictionary) -> Dictionary:
 					return fail("天体数量上限64")
 				if overlaps_celestial(sim.bodies, a.position):
 					return fail("新天体距离现有天体过近")
+				stage(tx, n)
 				sim.bodies.append(Simulation.body("天体 %d" % sim.bodies.size(), a.mass, a.position, a.velocity, r))
 			sim.rebaseline()
 			app.lab.rebuild_visuals()
@@ -133,12 +155,18 @@ func dispatch(n: String, a: Dictionary) -> Dictionary:
 				if sim.mode != "rigid" or not number(a.value, 0.0, 1.0):
 					return fail("摩擦/弹性仅适用于刚体，范围0–1")
 			if sim.mode == "rigid":
-				app.lab.modify_rigid(id, a.property, a.value)
-				app.lab.capture_rigids()
+				if rigid_property_changes(app.lab.rigids[id], a.property, a.value):
+					stage(tx, n)
+					app.lab.modify_rigid(id, a.property, a.value)
+					app.lab.capture_rigids()
+					sim.rebaseline()
 			else:
 				var field = {"mass": "m", "position": "p", "velocity": "v"}[a.property]
-				sim.bodies[id][field] = a.value.duplicate() if a.value is Array else float(a.value)
-			sim.rebaseline()
+				if sim.bodies[id][field] != a.value:
+					stage(tx, n)
+					sim.bodies[id][field] = a.value.duplicate() if a.value is Array else float(a.value)
+					sim.rebaseline()
+					app.lab.update_visuals()
 			return {"ok": true, "id": id, "property": a.property, "value": a.value}
 		"get_scene_state":
 			app.lab.capture_rigids()
@@ -169,6 +197,19 @@ func dispatch(n: String, a: Dictionary) -> Dictionary:
 		"generate_report":
 			return app.write_report()
 	return fail("未实现工具")
+
+# Compare at native rigid-body precision. Reapplying an unchanged parameter must
+# neither wake a sleeping body nor erase measured history via rebaseline().
+static func rigid_property_changes(body: RigidBody3D, prop: String, value) -> bool:
+	match prop:
+		"position": return body.position != Simulation.vector(value)
+		"velocity":
+			var v: Vector3 = body.get_meta("paused_velocity", body.linear_velocity) if body.freeze else body.linear_velocity
+			return v != Simulation.vector(value)
+		"mass": return body.mass != Vector3(float(value), 0, 0).x
+		"friction": return body.physics_material_override.friction != Vector3(float(value), 0, 0).x
+		"bounce": return body.physics_material_override.bounce != Vector3(float(value), 0, 0).x
+	return false
 
 static func overlaps_celestial(bodies: Array, position: Array, excluded: int = -1) -> bool:
 	for i in bodies.size():

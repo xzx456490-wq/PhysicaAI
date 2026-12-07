@@ -32,6 +32,12 @@ var chat_pinned: bool = false
 var last_message_ms: int = 0
 var last_status: String = ""
 var chart_embedded: bool = false
+# Private to this running experiment session: never serialised or sent to the model.
+const UNDO_LIMIT := 8
+const UNDO_LABELS := {"create_experiment": "创建或重置实验", "load_experiment": "载入实验", "spawn_object": "添加物体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
+var undo_stack: Array[Dictionary] = []
+var editing_drag := false
+var drag_recorded := false
 var saved_endpoint: String = ""
 var saved_model: String = ""
 
@@ -98,9 +104,15 @@ func build_ui() -> void:
 	viewport_box.gui_input.connect(func(event):
 		if event is InputEventMouseButton and event.pressed:
 			prompt_box.release_focus()
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			drag_recorded = false
 		lab.handle_input(event))
 	lab.selected.connect(func(id): selected_id = id)
-	lab.moved.connect(func(id, p): run_tool("modify_property", {"id": id, "property": "position", "value": p}, false))
+	lab.moved.connect(func(id, p):
+		if ai.busy or awaiting_key: return
+		editing_drag = true
+		run_tool("modify_property", {"id": id, "property": "position", "value": p}, false)
+		editing_drag = false)
 	# 唯一屏幕控件：底部聊天框。消息与图表均作为此框内的回复。
 	var anchor = MarginContainer.new()
 	anchor.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -205,7 +217,77 @@ func create_experiment(which: String) -> void:
 	sample_clock = 0.0
 	chart.queue_redraw()
 
+func drag_checkpoint_already_taken() -> bool:
+	return editing_drag and drag_recorded
+
+func capture_undo(action: String) -> Dictionary:
+	# Whitelist model + presentation state, NOT request payloads, transcript, config or credentials.
+	lab.capture_rigids()
+	var packed_paths: Array = []
+	for path in lab.paths:
+		packed_paths.append(PackedVector3Array(path))
+	var native_bodies: Array = []
+	for body in lab.rigids:
+		native_bodies.append({"transform": body.transform, "sleeping": body.sleeping})
+	return {"action": action, "model": sim.snapshot(), "native_bodies": native_bodies,
+		"softening": sim.softening, "sample_clock": sample_clock, "paths": packed_paths, "tick": lab.tick,
+		"view": lab.capture_view(), "selected": selected_id, "chart": chart.metric, "embedded": chart_embedded}
+
+func commit_undo(entry: Dictionary) -> void:
+	# A reset/load can be an actual no-op on an untouched, already matching experiment.
+	if entry.action in ["create_experiment", "load_experiment"]:
+		lab.capture_rigids()
+		if entry.model == sim.snapshot() and entry.sample_clock == sample_clock and entry.embedded == chart_embedded and entry.selected == selected_id:
+			var had_trails: bool = entry.paths.any(func(line): return not line.is_empty())
+			var had_sleepers: bool = entry.native_bodies.any(func(body): return body.sleeping)
+			if not had_trails and not had_sleepers: return
+	undo_stack.append(entry)
+	if undo_stack.size() > UNDO_LIMIT: undo_stack.pop_front()
+	if editing_drag: drag_recorded = true
+
+func undo_last() -> Dictionary:
+	if ai.busy or awaiting_key: return Router.fail("请先结束模型请求或密钥输入，再撤销实验操作。")
+	if undo_stack.is_empty(): return Router.fail("本次运行没有可撤销的实验操作。")
+	var entry: Dictionary = undo_stack.back()
+	retire_live_chart()
+	sim.restore(entry.model)
+	sim.softening = entry.softening
+	Engine.time_scale = sim.time_scale
+	lab.setup()
+	if sim.mode == "rigid":
+		lab.restore_rigids(entry.model.rigid_state)
+		for i in lab.rigids.size():
+			var body: RigidBody3D = lab.rigids[i]
+			# Preserve the original native basis; avoid an unnecessary Euler decomposition
+			# when restore_rigids() has already reconstructed it exactly.
+			if body.transform != entry.native_bodies[i].transform:
+				body.transform = entry.native_bodies[i].transform
+			body.sleeping = entry.native_bodies[i].sleeping
+		lab.freeze_rigids(sim.paused)
+	lab.paths.clear()
+	var colors: Array = []
+	for line in entry.paths:
+		var index: int = lab.paths.size()
+		lab.paths.append(Array(line))
+		colors.append(lab.trail_color(index))
+	lab.tick = entry.tick
+	if not lab.paths.is_empty(): lab.trail_node.mesh = lab.ribbon_mesh(lab.paths, colors)
+	lab.update_visuals()
+	lab.restore_view(entry.view)
+	selected_id = entry.selected
+	lab.selected_id = selected_id
+	lab.dragging = false
+	drag_recorded = false
+	sample_clock = entry.sample_clock
+	chart.metric = entry.chart
+	if entry.embedded: show_live_chart("energy" if entry.chart == "signal" else entry.chart)
+	chart.queue_redraw()
+	undo_stack.pop_back()
+	return {"ok": true, "undone": entry.action, "remaining": undo_stack.size(), "time": sim.time}
+
 func run_tool(n: String, args: Dictionary, announce: bool = true) -> Dictionary:
+	if ai.busy and n in UNDO_LABELS:
+		return Router.fail("请先取消当前模型请求，再操作实验。")
 	var result: Dictionary = router.execute(n, args)
 	if announce:
 		show_result(n, result)
@@ -272,13 +354,16 @@ func local_command(text: String) -> void:
 		return
 	match command:
 		"/帮助":
-			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏]  /总览\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入。所有控件只在底部此聊天框内。")
+			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
 			var names = {"轨道": "orbit", "三体": "three_body", "刚体": "rigid", "洛伦兹": "lorenz", "双摆": "double_pendulum"}
 			if parts.size() == 2:
 				run_tool("create_experiment", {"mode": names.get(parts[1], parts[1])})
 			else:
 				log_message("Physica", "用法：/实验 轨道|三体|刚体|洛伦兹|双摆")
+		"/撤销":
+			var result: Dictionary = undo_last()
+			log_message("撤销", "已撤销%s，回到 t=%s 的现场。" % [UNDO_LABELS.get(result.undone, "实验操作"), Chart.short_number(result.time)] if result.ok else result.error)
 		"/暂停", "/继续": run_tool("set_paused", {"paused": command == "/暂停"})
 		"/重置": run_tool("create_experiment", {"mode": sim.mode})
 		"/速度", "/重力":
@@ -302,7 +387,9 @@ func local_command(text: String) -> void:
 			else:
 				log_message("Physica", "用法：/画质 节能|高|超高")
 		"/聚焦":
-			if parts.size() == 2:
+			if parts.size() == 2 and parts[1] == "太阳边缘":
+				show_solar_limb()
+			elif parts.size() == 2:
 				var id: int = parts[1].to_int() if parts[1].is_valid_int() else -1
 				for i in sim.bodies.size():
 					if sim.bodies[i].name == parts[1]: id = i
@@ -310,15 +397,20 @@ func local_command(text: String) -> void:
 			else: log_message("Physica", "用法：/聚焦 地球|太阳|火星|木星|土星 或物体编号")
 		"/近轨":
 			var dusk: bool = parts.size() == 2 and parts[1] == "黄昏"
-			if parts.size() > 2 or (parts.size() == 2 and not parts[1] in ["地球", "黄昏"]):
-				log_message("镜头", "用法：/近轨、/近轨 地球 或 /近轨 黄昏。")
+			if parts.size() == 2 and parts[1] == "太阳":
+				show_solar_limb()
+			elif parts.size() > 2 or (parts.size() == 2 and not parts[1] in ["地球", "黄昏"]):
+				log_message("镜头", "用法：/近轨 地球、/近轨 黄昏 或 /近轨 太阳。")
 			elif lab.near_earth(true, dusk):
 				log_message("镜头", "正在转向地球黄昏近轨视角。" if dusk else "正在转向地球近轨视角。")
 			else:
 				log_message("镜头", "当前实验没有可近轨观察的地球。")
+		"/日缘": show_solar_limb()
+		"/跳过":
+			log_message("镜头", "已到达目标机位。" if lab.skip_flight() else "当前没有进行中的镜头过渡。")
 		"/总览":
 			lab.overview()
-			log_message("镜头", "已切换至总览目标。")
+			log_message("镜头", "已切换至总览。行星盘面按展示需要放大；位置与轨迹仍来自计算和采样。" if sim.mode == "orbit" else "已切换至总览目标。")
 		"/对照":
 			if parts.size() == 3 and parts[1].is_valid_float() and parts[2].is_valid_float():
 				show_result("compare_experiments", router.execute("compare_experiments", {"duration": parts[1].to_float(), "perturbation": parts[2].to_float()}))
@@ -368,6 +460,9 @@ func local_command(text: String) -> void:
 				log_message("Physica", "需要含 name 和 arguments 的JSON对象。")
 		_: log_message("Physica", "未知本地命令。输入 /帮助；已连接模型时，普通自然语言会发送给模型。")
 
+func show_solar_limb() -> void:
+	log_message("镜头", "太阳临边视角。输入 /总览 可拉远。" if lab.solar_limb() else "当前实验没有可观察的太阳。")
+
 static func valid_save_name(text: String) -> bool:
 	var regex = RegEx.new()
 	regex.compile("^[A-Za-z0-9_\\-\\x{4e00}-\\x{9fff}]{1,48}$")
@@ -402,7 +497,7 @@ func show_live_chart(metric: String) -> void:
 	chart_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	chart.queue_redraw()
 	live_chart_paragraph = transcript.get_paragraph_count() - 1
-	transcript.add_image(chart_viewport.get_texture(), int(minf(720, chat_panel.size.x - 78)), 150)
+	transcript.add_image(chart_viewport.get_texture(), int(clampf(maxf(chat_panel.size.x, chat_panel.custom_minimum_size.x) - 78.0, 1.0, 720.0)), 150)
 	transcript.add_text("\n\n")
 
 func _physics_process(dt: float) -> void:
@@ -433,10 +528,13 @@ func _process(_dt: float) -> void:
 		transcript.hide()
 
 func refresh_chat_actions() -> void:
-	var state: String = "%s|%s|%s|%s" % [sim.paused, ai.busy, not ai.endpoint.is_empty() and not ai.model.is_empty(), awaiting_key]
+	var arrival: bool = lab.startup_flight and lab.flight_start_us >= 0
+	var state: String = "%s|%s|%s|%s|%s|%s" % [sim.paused, ai.busy, not ai.endpoint.is_empty() and not ai.model.is_empty(), awaiting_key, undo_stack.is_empty(), arrival]
 	if state == previous_action_state: return
 	previous_action_state = state
 	connection_hint.text = "密钥输入" if awaiting_key else ("等待模型" if ai.busy else ("模型已配置" if not ai.endpoint.is_empty() and not ai.model.is_empty() else "本地模式"))
+	if arrival and not awaiting_key and not ai.busy:
+		connection_hint.text = "Esc 跳过入场"
 	actions.clear()
 	if awaiting_key:
 		actions.add_text("密钥仅用于本次运行。Esc 取消输入。")
@@ -446,6 +544,7 @@ func refresh_chat_actions() -> void:
 	else:
 		add_chat_link("继续仿真" if sim.paused else "暂停仿真", "/继续" if sim.paused else "/暂停")
 		add_chat_link("距离曲线", "/图表 距离")
+		if not undo_stack.is_empty(): add_chat_link("撤销一步", "/撤销")
 	add_chat_link("查看数据", "/数据")
 	add_chat_link("命令帮助", "/帮助")
 
@@ -458,7 +557,7 @@ func add_chat_link(label: String, command: String) -> void:
 	actions.add_text("     ")
 
 func _on_chat_action(command) -> void:
-	if awaiting_key or not command in ["/继续", "/暂停", "/图表 距离", "/数据", "/帮助", "/取消"]: return
+	if awaiting_key or not command in ["/继续", "/暂停", "/图表 距离", "/数据", "/帮助", "/取消", "/撤销"]: return
 	local_command(command)
 	last_message_ms = Time.get_ticks_msec()
 
@@ -477,6 +576,8 @@ func _input(event: InputEvent) -> void:
 			prompt_box.text = ""
 			prompt_box.secret = false
 			prompt_box.placeholder_text = default_placeholder()
+		else:
+			lab.skip_flight()
 		prompt_box.release_focus()
 		transcript.hide()
 		chat_pinned = false
@@ -527,6 +628,7 @@ func load_experiment(path: String) -> Dictionary:
 		return Router.fail("模型请求期间请先取消，再载入存档")
 	var result = Storage.read_experiment(path)
 	if not result.ok: return result
+	var before: Dictionary = capture_undo("load_experiment")
 	create_experiment(result.data.mode)
 	sim.restore(result.data)
 	Engine.time_scale = sim.time_scale
@@ -535,6 +637,7 @@ func load_experiment(path: String) -> Dictionary:
 	lab.freeze_rigids(sim.paused)
 	sample_clock = 0.0
 	chart.queue_redraw()
+	commit_undo(before)
 	return {"ok": true, "path": path}
 
 func write_report() -> Dictionary:

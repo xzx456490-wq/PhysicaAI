@@ -35,15 +35,27 @@ func controls_confined_to_chat() -> bool:
 	return app.chat_panel.is_visible_in_tree() and app.chat_panel.is_ancestor_of(app.prompt_box) and app.chat_panel.is_ancestor_of(app.transcript)
 
 func run() -> void:
+	check("启动以独立镜头推进到地球", app.lab.startup_flight and app.lab.orbital_closeup and app.lab.focus_id == 1)
+	var skip_key := InputEventKey.new()
+	skip_key.keycode = KEY_ESCAPE
+	skip_key.pressed = true
+	# Inject directly into the native root viewport's normal input dispatch:
+	# on the first frame window-manager focus and Input's buffer are not ready.
+	get_viewport().push_input(skip_key)
+	check("开场可从键盘跳到地球且不展开任何面板", not app.lab.startup_flight and app.lab.flight_start_us < 0 and app.lab.orbital_closeup and app.lab.focus_id == 1 and not app.transcript.is_visible_in_tree(), {"arrival": app.lab.startup_flight, "flight_active": app.lab.flight_start_us >= 0, "near_earth": app.lab.orbital_closeup, "target": app.lab.focus_id, "chat_expanded": app.transcript.is_visible_in_tree()})
 	await get_tree().create_timer(1.0).timeout
 	check("初始屏幕仅底部聊天输入框", not app.transcript.is_visible_in_tree() and app.viewport_box.get_rect().size == app.size and controls_confined_to_chat() and app.chat_panel.get_global_rect().get_center().y > app.size.y * 0.75)
 	check("默认进入地球近轨且相机在地表之外", app.lab.orbital_closeup and app.lab.focus_id == 1 and app.lab.camera.position.distance_to(app.lab.bodies_visual[1].position) > app.lab.focus_radius)
 	for mode in app.Simulation.MODES:
 		app.prompt_box.text_submitted.emit("/实验 " + mode)
 		check("通过唯一聊天框切换 " + mode, app.sim.mode == mode)
+		if mode == "three_body":
+			check("切换展示已创建的真实新场景并淡入，无覆盖控件", app.lab.reveal_start_us >= 0 and app.lab.environment.tonemap_exposure < 1.0 and controls_confined_to_chat())
 		if mode == "lorenz":
 			app.prompt_box.text_submitted.emit("/速度 4")
 		await get_tree().create_timer(24.0 if mode == "lorenz" else 1.3).timeout
+		if mode == "three_body":
+			check("淡入结束回到原曝光并已产生真实样本", app.lab.reveal_start_us < 0 and is_equal_approx(app.lab.environment.tonemap_exposure, 1.0) and app.sim.samples > 0)
 		check("实验推进并采集样本 " + mode, app.sim.time > 0.8 and app.sim.history.size() > 5, {"time": app.sim.time, "samples": app.sim.samples})
 		app.transcript.hide()
 		app.prompt_box.release_focus()
@@ -65,6 +77,10 @@ func run() -> void:
 	var day_heading: float = app.lab.azimuth
 	app.submit_chat("/近轨 黄昏")
 	check("黄昏使用不同观察角，不改变真实太阳或地球状态", app.lab.orbital_closeup and app.lab.focus_id == 1 and absf(app.lab.azimuth - day_heading) > 0.2 and "黄昏" in app.transcript.get_parsed_text() and visual_only_state == app.sim.snapshot())
+	app.submit_chat("/日缘")
+	check("日缘由聊天发起且只对真实太阳取景", app.lab.solar_closeup and app.lab.focus_id == 0 and app.lab.flight_start_us >= 0 and visual_only_state == app.sim.snapshot())
+	app.submit_chat("/跳过")
+	check("跳过运镜直接到达日缘且不改写仿真", app.lab.solar_closeup and app.lab.focus_id == 0 and app.lab.flight_start_us < 0 and app.lab.camera.position.distance_to(app.lab.bodies_visual[0].position) > app.lab.focus_radius and visual_only_state == app.sim.snapshot())
 	app.submit_chat("/聚焦 地球")
 	var deadline: int = Time.get_ticks_msec() + 12000
 	while app.lab.flight_start_us >= 0 and Time.get_ticks_msec() < deadline:
@@ -93,6 +109,7 @@ func run() -> void:
 	var previous: Array = app.sim.bodies[1].p.duplicate()
 	app.viewport_box.gui_input.emit(drag)
 	check("暂停拖动实际修改位置", app.sim.bodies[1].p != previous)
+	var before_mass: Dictionary = app.sim.snapshot()
 	app.submit_chat('/工具 {"name":"modify_property","arguments":{"id":1,"property":"mass","value":0.000006}}')
 	check("聊天工具命令实际修改质量", is_equal_approx(app.sim.bodies[1].m, 0.000006))
 	var checked_state: Dictionary = app.sim.snapshot()
@@ -100,6 +117,11 @@ func run() -> void:
 	check("拒绝非法质量，状态无污染且底部聊天显示原因", not rejected.ok and rejected.has("error") and str(rejected.error) in app.transcript.get_parsed_text() and checked_state == app.sim.snapshot() and controls_confined_to_chat())
 	app.actions.meta_clicked.emit("/数据")
 	check("点击聊天内测量产生真实采样数", app.last_status == "已执行 · 读取测量" and app.transcript.is_visible_in_tree() and ("共采集 %d 条" % app.sim.samples) in app.transcript.get_parsed_text() and controls_confined_to_chat() and app.chat_panel.is_ancestor_of(app.actions))
+	var unchanged: Dictionary = app.run_tool("modify_property", {"id": 1, "property": "mass", "value": 0.000006})
+	check("相同值不重建基线或覆盖可撤销改动", unchanged.ok and app.sim.snapshot() == checked_state)
+	var before_undo_depth: int = app.undo_stack.size()
+	app.actions.meta_clicked.emit("/撤销")
+	check("底部撤销精确恢复此前快照，失败与查询不占历史", before_undo_depth > 0 and app.undo_stack.size() == before_undo_depth - 1 and app.sim.snapshot() == before_mass and controls_confined_to_chat())
 	var escape := InputEventKey.new()
 	escape.keycode = KEY_ESCAPE
 	escape.pressed = true
@@ -112,8 +134,12 @@ func run() -> void:
 	check("聊天存档往返", app.sim.mode == "orbit" and app.sim.paused)
 	app.submit_chat("/实验 刚体")
 	app.submit_chat("/重力 1.62")
+	app.submit_chat("/暂停")
+	var prior_rigid: Dictionary = app.sim.snapshot()
 	app.submit_chat("/添加")
 	check("聊天工具改变实际重力/物体", app.sim.mode == "rigid" and app.sim.gravity == 1.62 and app.lab.rigids.size() == 7)
+	app.submit_chat("/撤销")
+	check("撤销刚体添加后原场景和暂停状态恢复", app.lab.rigids.size() == 6 and app.sim.snapshot() == prior_rigid and is_equal_approx(Engine.time_scale, app.sim.time_scale))
 	app.submit_chat("/实验 洛伦兹")
 	app.submit_chat("/继续")
 	sampling = true

@@ -14,8 +14,10 @@ void vertex() {
 	vec3 base_up = abs(facing.y) < 0.98 ? vec3(0, 1, 0) : vec3(0, 0, 1);
 	vec3 right = normalize(cross(base_up, facing));
 	vec3 up = cross(facing, right);
-	MODELVIEW_MATRIX = mat4(vec4(right, 0.0), vec4(up, 0.0), vec4(facing, 0.0), vec4(center, 1.0));
-	float q = min(0.92, photosphere_radius / max(photosphere_radius, length(center)));
+	float body_scale = length(MODEL_MATRIX[0].xyz);
+	MODELVIEW_MATRIX = mat4(vec4(right * body_scale, 0.0), vec4(up * body_scale, 0.0), vec4(facing, 0.0), vec4(center, 1.0));
+	float apparent_radius = photosphere_radius * body_scale;
+	float q = min(0.92, apparent_radius / max(apparent_radius, length(center)));
 	limb_radius = inversesqrt(1.0 - q*q);
 }
 

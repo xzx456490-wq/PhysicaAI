@@ -79,6 +79,8 @@ func _completed(result: int, code: int, _headers: PackedStringArray, body: Packe
 	if content is String and not content.is_empty():
 		message.emit(scrub(content.left(12000)))
 	var calls = answer.get("tool_calls", [])
+	if calls == null:
+		calls = [] # Some compatible APIs explicitly return null on a text-only turn.
 	if not calls is Array:
 		_end("API tool_calls 应为数组。")
 		return
@@ -95,7 +97,14 @@ func _completed(result: int, code: int, _headers: PackedStringArray, body: Packe
 			_end("API 工具调用协议无效，本批操作未执行。")
 			return
 		ids.append(call.id)
-	messages.append({"role": "assistant", "content": content if content is String else null, "tool_calls": calls})
+	var assistant_turn := {"role": "assistant", "content": content if content is String else null, "tool_calls": calls}
+	# With tool calls, some providers (including DeepSeek thinking mode)
+	# require opaque reasoning_content to be echoed exactly on later requests.
+	# Keep it only in this bounded request chain; never display or persist it.
+	var continuation = answer.get("reasoning_content")
+	if continuation is String:
+		assistant_turn["reasoning_content"] = continuation
+	messages.append(assistant_turn)
 	for call in calls:
 		var args = Router.parse_json(call.function.arguments)
 		var outcome: Dictionary = router.execute(call.function.name, args)
@@ -113,6 +122,7 @@ func cancel() -> void:
 
 func _end(reason: String) -> void:
 	busy = false
+	messages.clear()
 	if not reason.is_empty():
 		message.emit(reason)
 	finished.emit()
