@@ -6,7 +6,7 @@ const Celestial = preload("res://scripts/celestial.gd")
 const COLORS = [Color("f8bf78"), Color("65e1da"), Color("9c9fff"), Color("ed93c5"), Color("8bdab0")]
 # Curated display magnification in the Solar overview only. Neither model
 # radii, path coordinates, masses nor the solver are changed.
-const OVERVIEW_DISC_SCALE := {"太阳": 7.0, "地球": 6.0, "火星": 7.5, "木星": 3.4, "土星": 3.1, "水星": 5.0, "金星": 5.2, "天王星": 5.6, "海王星": 6.0, "月球": 2.3}
+const OVERVIEW_DISC_SCALE := {"太阳": 0.66, "地球": 6.0, "火星": 1.6, "木星": 3.4, "土星": 3.1, "水星": 0.75, "金星": 1.15, "天王星": 5.6, "海王星": 6.0, "月球": 2.3}
 const ORBIT_COLORS = [Color("e3a46d"), Color("70c5f4"), Color("d39377"), Color("eecca0"), Color("87ccb8"), Color("aba399"), Color("f1d492"), Color("8cdbde"), Color("81aefb"), Color("c4c4bb")]
 var sim
 var camera: Camera3D
@@ -50,6 +50,8 @@ var focus_id: int = -1
 var focus_radius: float = 0.1
 var quality: String = "high"
 var visual_time: float = 0.0
+var earth_locator: MeshInstance3D
+var locator_ink: StandardMaterial3D
 var trail_material: ShaderMaterial
 var overview_sky: ShaderMaterial
 var shown_overview_amount := 0.0
@@ -145,6 +147,7 @@ func _ready() -> void:
 	trail_material.shader = preload("res://shaders/trail.gdshader")
 	trail_node.material_override = trail_material
 	add_child(trail_node)
+	_build_earth_locator()
 	grid_node = MeshInstance3D.new()
 	add_child(grid_node)
 	make_grid()
@@ -249,34 +252,43 @@ func placement_physical_disc(id: int, ids: Vector2i) -> bool:
 	if int(sim.bodies[id].uid) == uid: return true
 	return (id == ids.x or id == ids.y) and ((ids.x >= 0 and int(sim.bodies[ids.x].uid) == uid) or (ids.y >= 0 and int(sim.bodies[ids.y].uid) == uid))
 
-# New moons are placed much closer than the distant showcase scales. Limit
-# both discs of a nearby pair so scenic enlargement cannot fake penetration.
-# The physical radius is always the floor; an actual impact is not hidden.
-func placement_moon_safe_radius(id: int, ids: Vector2i, wanted: float) -> float:
+# Display-size policy only. Spend a fraction of each pair's *unused surface
+# gap* on artistic magnification. The sum of both allowances stays below 1.
+# A real contact exhausts that budget: the solid discs then draw at true size.
+func _safe_disc_radius(id: int, ids: Vector2i, wanted: float, gallery: float) -> float:
 	var b: Dictionary = sim.bodies[id]
 	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
 	if physical <= 0.0: return wanted
 	var is_added_moon: bool = b.get("kind") == "moon" and id != ids.y
-	var clamped := minf(wanted, physical * EARTH_MOON_DRAW_SCALE) if is_added_moon else wanted
+	var draw := maxf(physical, minf(wanted, physical * EARTH_MOON_DRAW_SCALE) if is_added_moon else wanted)
+	var share := lerpf(0.33, 0.14, gallery) if b.get("kind") == "star" else 0.40
 	for j in sim.bodies.size():
 		if j == id: continue
+		# This close pair already has its own common magnification; shrinking
+		# the Earth alone would destroy its size relationship to the Moon.
+		if (id == ids.x and j == ids.y) or (id == ids.y and j == ids.x): continue
 		var other: Dictionary = sim.bodies[j]
-		var is_other_moon: bool = other.get("kind") == "moon" and j != ids.y
-		if not is_added_moon and not is_other_moon: continue
-		var sep := Simulation.distance64(b.p, other.p) * WORLD_PER_AU
 		var other_physical := float(other.get("physical_radius", 0.0)) * WORLD_PER_AU
-		# Choose the smaller of a symmetric share and space left by the other's true disc.
-		clamped = minf(clamped, maxf(physical, minf(sep * 0.44, sep * 0.96 - other_physical)))
-	return clamped
+		var sep := Simulation.distance64(b.p, other.p) * WORLD_PER_AU
+		var gap := maxf(0.0, sep - physical - other_physical)
+		draw = minf(draw, physical + share * gap)
+	return draw
+
+func _disc_radius_at(id: int, ids: Vector2i, pair_scale: float, gallery: float) -> float:
+	var b: Dictionary = sim.bodies[id]
+	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
+	if placement_physical_disc(id, ids): return physical
+	var wanted := float(b.radius) * 2.0
+	if _uses_earth_moon_radius(id, ids):
+		wanted = physical * pair_scale
+	else:
+		var style := float(OVERVIEW_DISC_SCALE.get(b.name, 0.66 if b.get("kind") == "star" else 3.3))
+		wanted *= lerpf(1.0, style, gallery)
+	return _safe_disc_radius(id, ids, wanted, gallery)
 
 func close_radius(id: int) -> float:
 	var ids := _earth_moon_ids()
-	if placement_physical_disc(id, ids):
-		return float(sim.bodies[id].physical_radius) * WORLD_PER_AU
-	var wanted := float(sim.bodies[id].radius) * 2.0
-	if _uses_earth_moon_radius(id, ids):
-		wanted = float(sim.bodies[id].physical_radius) * WORLD_PER_AU * _earth_moon_scale(ids)
-	return placement_moon_safe_radius(id, ids, wanted)
+	return _disc_radius_at(id, ids, _earth_moon_scale(ids), 0.0)
 
 func _earth_moon_side(ids: Vector2i) -> Vector3:
 	var earth: Node3D = bodies_visual[ids.x]
@@ -465,11 +477,13 @@ func overview() -> void:
 		if sim.mode == "orbit" and is_instance_valid(celestial.primary_star): target = celestial.primary_star.position
 		var horizontal := 1.0
 		var height := 0.0
+		var pair := _earth_moon_ids()
+		var pair_scale := _earth_moon_scale(pair)
 		for i in bodies_visual.size():
 			var relative: Vector3 = bodies_visual[i].position - target
 			var radius: float = sim.bodies[i].radius * (4.7 if sim.bodies[i].name == "土星" else 2.0)
 			if sim.mode == "orbit":
-				radius *= float(OVERVIEW_DISC_SCALE.get(sim.bodies[i].name, 2.0))
+				radius = _disc_radius_at(i, pair, pair_scale, 1.0) * (2.35 if sim.bodies[i].name == "土星" else 1.0)
 			horizontal = maxf(horizontal, Vector2(relative.x, relative.z).length() + radius)
 			height = maxf(height, absf(relative.y) + radius)
 			for position_sample: Vector3 in paths[i]:
@@ -531,6 +545,7 @@ func make_stars() -> void:
 	add_child(node)
 
 func clear_objects() -> void:
+	if earth_locator != null: earth_locator.visible = false
 	celestial.clear()
 	for n in object_root.get_children():
 		object_root.remove_child(n)
@@ -1096,6 +1111,7 @@ func update_visuals() -> void:
 			sun_light.visible = is_instance_valid(celestial.primary_star)
 			if sun_light.visible: sun_light.position = celestial.primary_star.position
 			apply_overview_style(shown_overview_amount)
+			_update_earth_locator()
 			if focus_id >= 0:
 				# Resizing changes the disc, not the observer distance.
 				focus_radius = close_radius(focus_id)
@@ -1203,15 +1219,67 @@ func apply_overview_style(amount: float) -> void:
 		var pair_scale := _earth_moon_scale(ids)
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
 			var base: float = bodies_visual[i].get_meta("mesh_radius")
-			var radius: float = sim.bodies[i].radius * 2.0
-			if placement_physical_disc(i, ids):
-				radius = float(sim.bodies[i].physical_radius) * WORLD_PER_AU
-			elif _uses_earth_moon_radius(i, ids):
-				radius = float(sim.bodies[i].physical_radius) * WORLD_PER_AU * pair_scale
-			else:
-				radius *= lerpf(1.0, float(OVERVIEW_DISC_SCALE.get(sim.bodies[i].name, 3.3)), amount)
-			if not placement_physical_disc(i, ids): radius = placement_moon_safe_radius(i, ids, radius)
+			var radius := _disc_radius_at(i, ids, pair_scale, amount)
 			bodies_visual[i].scale = Vector3.ONE * (radius / base)
+
+# A small, open-corner locator for the unresolved Earth–Moon system. It is
+# NOT an enlarged Earth mesh. It has no collision surface, respects real
+# depth, and disappears when either member can be resolved separately.
+func _build_earth_locator() -> void:
+	earth_locator = MeshInstance3D.new()
+	earth_locator.name = "EarthMoonLocator"
+	earth_locator.visible = false
+	earth_locator.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	locator_ink = StandardMaterial3D.new()
+	locator_ink.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	locator_ink.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var glyph := ImmediateMesh.new()
+	glyph.surface_begin(Mesh.PRIMITIVE_LINES, locator_ink)
+	for x: float in [-1.0, 1.0]:
+		for y: float in [-1.0, 1.0]:
+			var corner := Vector3(3.6*x, 3.6*y, 0)
+			glyph.surface_add_vertex(corner)
+			glyph.surface_add_vertex(Vector3(1.8*x, 3.6*y, 0))
+			glyph.surface_add_vertex(corner)
+			glyph.surface_add_vertex(Vector3(3.6*x, 1.8*y, 0))
+	glyph.surface_end()
+	earth_locator.mesh = glyph
+	add_child(earth_locator)
+
+func _update_earth_locator() -> void:
+	if earth_locator == null: return
+	earth_locator.visible = false
+	if sim == null or sim.mode != "orbit" or focus_id >= 0 or earth_moon_composed: return
+	var ids := _earth_moon_ids()
+	if mini(ids.x, ids.y) < 0 or maxi(ids.x, ids.y) >= bodies_visual.size(): return
+	var p: Vector3 = bodies_visual[ids.x].position
+	var moon: Vector3 = bodies_visual[ids.y].position
+	var depth := -camera.to_local(p).z
+	if depth <= camera.near or camera.is_position_behind(moon): return
+	var screen := camera.unproject_position(p)
+	if not get_viewport().get_visible_rect().has_point(screen): return
+	var units_per_pixel := camera.project_position(screen, depth).distance_to(camera.project_position(screen + Vector2.RIGHT, depth))
+	if units_per_pixel <= 0.00000001: return
+	var fade := (1.0 - smoothstep(1.3, 2.5, visual_radius(ids.x) / units_per_pixel)) * (1.0 - smoothstep(4.0, 9.0, screen.distance_to(camera.unproject_position(moon))))
+	if fade < 0.03: return
+	# A reticle is larger than its subpixel target. Suppress all four corners
+	# if its center actually lies behind a solid body (not merely its halo).
+	var eye := camera.position
+	var sight := p - eye
+	var length_to_earth := sight.length()
+	if length_to_earth <= 0.0: return
+	var ray := sight / length_to_earth
+	for i in bodies_visual.size():
+		if i == ids.x or i == ids.y or bodies_visual[i].has_meta("powder_uid"): continue
+		var offset: Vector3 = bodies_visual[i].position - eye
+		var along := offset.dot(ray)
+		if along <= 0.0: continue
+		var radius := visual_radius(i)
+		var perp2 := offset.cross(ray).length_squared()
+		if perp2 < radius*radius and along - sqrt(radius*radius - perp2) < length_to_earth: return
+	earth_locator.transform = Transform3D(camera.basis.scaled(Vector3.ONE * units_per_pixel), p)
+	locator_ink.albedo_color = Color(0.32, 0.74, 0.98, 0.82 * fade)
+	earth_locator.visible = true
 
 # If either real world would surround the eye, exit its inflated sphere along
 # the current view ray. Bodies never move and their natural occlusion remains.
@@ -1294,13 +1362,7 @@ func update_camera() -> void:
 	camera.rotate_object_local(Vector3.UP, shown_frame.x)
 	camera.rotate_object_local(Vector3.RIGHT, shown_frame.y)
 	camera.rotate_object_local(Vector3.BACK, shown_frame.z)
-	if gallery > 0.001 and is_instance_valid(celestial.primary_star):
-		var primary: Node3D = celestial.primary_star
-		var view_size := get_viewport().get_visible_rect().size
-		var screen_center := camera.unproject_position(primary.global_position)
-		var display_radius: float = visual_radius(bodies_visual.find(primary))
-		var screen_edge := camera.unproject_position(primary.global_position + camera.global_basis.x * display_radius)
-		trail_material.set_shader_parameter("overview_star", Vector3(screen_center.x / view_size.x, screen_center.y / view_size.y, screen_edge.distance_to(screen_center) / view_size.x))
+	_update_earth_locator()
 	# Close celestial views are photographic, not path overlays. The real
 	# history keeps sampling; it is fully visible in the overview.
 	var focused_celestial: bool = (focus_id >= 0 or earth_moon_composed) and sim != null and sim.mode in ["orbit", "three_body"]
@@ -1467,5 +1529,7 @@ func pick(screen: Vector2) -> void:
 		if d < near_pixels:
 			near_id = i
 			near_pixels = d
+	if hit_id < 0 and is_instance_valid(earth_locator) and earth_locator.visible and screen.distance_to(camera.unproject_position(earth_locator.position)) <= 5.0:
+		near_id = _earth_moon_ids().x
 	selected_id = hit_id if hit_id >= 0 else near_id
 	selected.emit(selected_id)
