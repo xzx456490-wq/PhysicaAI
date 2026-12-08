@@ -65,7 +65,7 @@ var last_status: String = ""
 var chart_embedded: bool = false
 # Private to this running experiment session: never serialised or sent to the model.
 const UNDO_LIMIT := 8
-const UNDO_LABELS := {"apply_sandbox_proposal": "批量修改方案", "create_experiment": "创建或重置实验", "load_experiment": "载入实验", "start_impact_demo": "撞击演示", "spawn_object": "添加物体", "remove_object": "移除天体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
+const UNDO_LABELS := {"apply_sandbox_proposal": "批量修改方案", "create_experiment": "创建或重置实验", "load_experiment": "载入实验", "start_impact_demo": "撞击演示", "start_black_hole_demo":"黑洞演示", "spawn_object": "添加物体", "remove_object": "移除天体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
 var undo_stack: Array[Dictionary] = []
 var editing_drag := false
 var drag_recorded := false
@@ -246,6 +246,7 @@ func build_ui() -> void:
 	connection_hint.add_theme_color_override("font_color", Color("a8b8ce"))
 	connection_hint.add_theme_font_size_override("font_size", 12)
 	connection_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	connection_hint.gui_input.connect(_on_lunar_hint_input)
 	input_row.add_child(connection_hint)
 	resized.connect(resize_chat)
 	resize_chat()
@@ -524,6 +525,8 @@ func summarize(result: Dictionary, tool: String = "") -> String:
 	if tool == "spawn_object" or tool == "remove_object":
 		var body: Dictionary = result.get("object", result.get("removed", {}))
 		if not body.is_empty():
+			if tool == "spawn_object" and body.kind == "black_hole":
+				return "已添加 %s。亮盘不等于捕获范围，中心穿过真实阈值才计入。/黑洞状态 %s 可查看；/黑洞演示 可对比直落与绕行。" % [solar_object_line(body),body.name]
 			return "%s%s\n可用 /撤销 恢复到操作前。" % ["已添加 " if tool == "spawn_object" else "已移除 ", solar_object_line(body)]
 	if result.has("mode") and result.has("objects"):
 		return "当前实验：%s。" % TITLES.get(result.mode, result.mode)
@@ -652,7 +655,7 @@ func local_command(text: String) -> void:
 			close_collision_replay()
 		"/帮助":
 			if solar_only:
-				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n试放：在地球旁边试放一颗月球大小的天体，先算会不会撞；让它擦过／撞向／绕行。\n通用修改：配置模型后可说「先把太阳体积缩到 1/10，再比较地球接下来一年轨道」；也可 /预演修改 使用 JSON。/确认方案 才提交，/取消方案 放弃。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/撞击演示：查看三天体碰撞演示及确认说明。\n/预演 地球 90 太阳：复制当前场景计算，不改现场。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
+				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n试放：在地球旁边试放一颗月球大小的天体，先算会不会撞；让它擦过／撞向／绕行。\n通用修改：配置模型后可说「先把太阳体积缩到 1/10，再比较地球接下来一年轨道」；也可 /预演修改 使用 JSON。/确认方案 才提交，/取消方案 放弃。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看视界、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/撞击演示：查看三天体碰撞演示及确认说明。\n/预演 地球 90 太阳：复制当前场景计算，不改现场。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
 				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
@@ -705,6 +708,14 @@ func local_command(text: String) -> void:
 				log_message("Physica", "用法：/预演 天体名 天数 参照天体名，例如 /预演 地球 90 太阳。")
 			else:
 				run_tool("preview_orbits", {"name": parts[1], "duration_days": parts[2].to_float(), "reference_name": parts[3]})
+		"/黑洞状态":
+			if solar_only: show_black_hole_status(" ".join(parts.slice(1)))
+		"/黑洞演示":
+			if not solar_only: return
+			if parts.size() == 2 and parts[1] == "确认":
+				start_impact_demo(true)
+			else:
+				log_message("黑洞演示", "一颗行星从静止直落，另一颗带切向速度绕行。输入 /黑洞演示 确认 才替换现场；/撤销 可恢复。不改磁盘存档。")
 		"/撞击演示":
 			if not solar_only: return
 			if parts.size() == 2 and parts[1] == "确认":
@@ -807,17 +818,21 @@ func local_command(text: String) -> void:
 func show_solar_limb() -> void:
 	log_message("镜头", "太阳临边视角。输入 /总览 可拉远。" if lab.solar_limb() else "当前实验没有可观察的太阳。")
 
-func start_impact_demo() -> void:
-	var model: Dictionary = sim.impact_demo_state()
+func start_impact_demo(black_hole := false) -> void:
+	var title := "黑洞演示" if black_hole else "撞击演示"
+	var model: Dictionary = sim.black_hole_demo_state() if black_hole else sim.impact_demo_state()
 	var validation := Storage.validate(model)
 	if not validation.is_empty():
-		log_message("撞击演示", "演示初态未通过验证，未改现场。" + validation)
+		log_message(title, "演示初态未通过验证，未改现场。" + validation)
 		return
-	var before := capture_undo("start_impact_demo")
+	var before := capture_undo("start_black_hole_demo" if black_hole else "start_impact_demo")
 	var prior_scale: float = impact_demo_previous_scale if impact_demo_previous_scale > 0.0 else sim.time_scale
 	retire_live_chart()
 	sim.restore(model)
-	impact_demo_previous_scale = prior_scale
+	# Only the historical impact fixture uses its separate clock. The black-hole
+	# comparison uses normal solar playback; undo restores the previous clock.
+	impact_demo_previous_scale = -1.0 if black_hole else prior_scale
+	if black_hole: sim.time_scale = prior_scale
 	Engine.time_scale = sim.time_scale
 	lab.setup()
 	lab.freeze_rigids(sim.paused)
@@ -837,7 +852,40 @@ func start_impact_demo() -> void:
 	var width := maxf(0.005, low.distance_to(high) * 1.8)
 	if not lab.impact_demo_view([center.x, center.y, center.z], width, 0.25): lab.overview()
 	commit_undo(before)
+	if black_hole:
+		log_message(title,"10 太阳质量的黑洞。直落行星从 1 AU 处静止释放，绕行行星从 1.5 AU 处获得切向速度；此后完全由积分决定。/黑洞状态 查询真实中心距与视界，/撤销 返回原现场。仅为牛顿引力与中心捕获近似。")
+		return
 	log_message("撞击演示", "已开始三颗假想天体的演示（%s× 慢动作），不是现实天体或实际天文预测。爆闪、喷流和余光是画面表现；只有数值积分中的碎片撞上下一目标，才会产生继发事件。Esc 收起聊天可完整看画面，/撤销 返回演示前的现场。" % solar_scalar(sim.time_scale))
+
+# Read-only measurements, never predicted captures or decorative disc extents.
+func show_black_hole_status(label: String) -> void:
+	var holes: Array = []
+	for b in sim.bodies:
+		if b.kind == "black_hole" and (label.is_empty() or b.name == label): holes.append(b)
+	if holes.size() != 1:
+		var names := PackedStringArray()
+		for b in holes: names.append(b.name)
+		log_message("黑洞状态","当前没有符合名称的黑洞。/黑洞演示 可查看演示说明。" if holes.is_empty() else "请选择名称：/黑洞状态 天体名。可选："+"、".join(names))
+		return
+	var hole: Dictionary = holes[0]
+	var rs := Simulation.schwarzschild_radius_au(hole.m)
+	var lines := PackedStringArray(["%s：质量 %s M☉，视界半径 %s km。亮盘是示意，不是吞并边界。"%[hole.name,solar_scalar(hole.m),solar_scalar(rs*Router.AU_KM)]])
+	var closest: Dictionary = {}
+	var r := INF
+	for b in sim.bodies:
+		if b.uid == hole.uid: continue
+		var d := Simulation.distance64(b.p,hole.p)
+		if d < r:
+			r = d
+			closest = b
+	if not closest.is_empty():
+		var limit := rs + (Simulation.schwarzschild_radius_au(closest.m) if closest.kind == "black_hole" else 0.0)
+		lines.append("距它最近的是%s：中心距 %s AU，约为捕获阈值的 %s 倍。"%[closest.name,solar_scalar(r),solar_scalar(r/limit)])
+	var captures := 0
+	for e in sim.events:
+		if e.type == "capture" and e.survivor_uid == hole.uid: captures += 1
+	lines.append("现存最近 %d 条事件中，这个黑洞有 %d 次捕获。%s"%[sim.events.size(),captures,"当前碰撞/捕获已关闭。" if sim.collision_mode!="merge" else ("当前已暂停。" if sim.paused else "在轨不等于必然坠入。")])
+	log_message("黑洞状态","\n".join(lines))
 
 func show_earth_moon_view() -> void:
 	if lab.earth_moon_view():
@@ -1008,6 +1056,9 @@ func solar_impact_line(event: Dictionary) -> String:
 	var chain := " · 第 %d 级继发：来自 %s 的碎片" % [int(event.get("generation", 1)), "、".join(parents)] if not parents.is_empty() else ""
 	var count: int = event.get("fragment_uids", []).size()
 	var ejecta := " · 生成 %d 个带质量的残骸团" % count if count > 0 else ""
+	if event.type == "capture" and event.get("measurement") is Dictionary:
+		var t: Dictionary = event.measurement
+		ejecta = " · 吞入 %s M☉，黑洞现为 %s M☉" % [solar_scalar(t.mass_b_before),String.num_scientific(float(event.mass_after)) if float(event.mass_after) < 1e-4 else String.num(float(event.mass_after),12)]
 	return "#%d · %s%s%s\n仿真累计 %s 年" % [int(event.event_id), note % [event.survivor, event.removed], chain, ejecta, solar_scalar(event.time)]
 
 func publish_solar_notices() -> void:
@@ -1038,8 +1089,14 @@ func refresh_chat_actions() -> void:
 	var state: String = "%s|%s|%s|%s|%s|%s" % [sim.paused, ai.busy, not ai.endpoint.is_empty() and not ai.model.is_empty(), awaiting_key, undo_stack.is_empty(), arrival]
 	if solar_only: state += "|draft=%s|compare=%s|replay=%s|pair=%s" % [not placement_draft.is_empty(), not sandbox_draft.is_empty(), replay_source != null, lab.pair_mode]
 	if solar_only: state += "|%d|%s|%s|%d" % [lab.focus_id, lab.overview_composed, lab.earth_moon_composed, sim.topology_revision]
+	var lunar_hint: String = lab.lunar_view_hint() if solar_only else ""
+	state += "|moon=" + lunar_hint
 	if state == previous_action_state: return
 	previous_action_state = state
+	var can_frame_moon: bool = not lunar_hint.is_empty() and not awaiting_key and not ai.busy and replay_source == null and placement_draft.is_empty() and sandbox_draft.is_empty()
+	connection_hint.mouse_filter = Control.MOUSE_FILTER_STOP if can_frame_moon else Control.MOUSE_FILTER_IGNORE
+	connection_hint.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if can_frame_moon else Control.CURSOR_ARROW
+	connection_hint.tooltip_text = "点击同时观察地球与月球" if can_frame_moon else ""
 	settings_button.disabled = ai.busy or awaiting_key
 	connection_hint.text = "密钥输入" if awaiting_key else ("等待模型" if ai.busy else ("模型已配置" if not ai.endpoint.is_empty() and not ai.model.is_empty() else "本地模式"))
 	if arrival and not awaiting_key and not ai.busy:
@@ -1048,6 +1105,7 @@ func refresh_chat_actions() -> void:
 		var mode_hint := "地月同屏" if lab.earth_moon_composed else ("总览" if lab.overview_composed else "自由观察")
 		if lab.focus_id >= 0 and lab.focus_id < sim.bodies.size(): mode_hint = "跟随 " + str(sim.bodies[lab.focus_id].name)
 		connection_hint.text = mode_hint + " · H 总览"
+		if not lunar_hint.is_empty(): connection_hint.text = lunar_hint + " · /地月"
 	if not placement_draft.is_empty(): connection_hint.text = "待确认试放 · 现场定格"
 	actions.clear()
 	if replay_source != null:
@@ -1073,6 +1131,7 @@ func refresh_chat_actions() -> void:
 		add_chat_link("继续仿真" if sim.paused else "暂停仿真", "/继续" if sim.paused else "/暂停")
 		if solar_only:
 			add_chat_link("天体清单", "/天体")
+			if not lunar_hint.is_empty(): add_chat_link("地月同框", "/地月")
 			if not sim.events.is_empty(): add_chat_link("碰撞时间线", "/碰撞时间线")
 		add_chat_link("距离曲线", "/图表 距离")
 		if not undo_stack.is_empty(): add_chat_link("撤销一步", "/撤销")
@@ -1087,11 +1146,17 @@ func add_chat_link(label: String, command: String) -> void:
 	actions.pop()
 	actions.add_text("     ")
 
+func _on_lunar_hint_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		if solar_only and not awaiting_key and not ai.busy and replay_source == null and placement_draft.is_empty() and sandbox_draft.is_empty() and not lab.lunar_view_hint().is_empty():
+			connection_hint.accept_event()
+			local_command("/地月")
+
 func _on_chat_action(command) -> void:
 	if command in ["/确认放置","/取消方案"] and not ai.busy and not awaiting_key:
 		submit_chat(command)
 		return
-	if awaiting_key or not command in ["/继续", "/暂停", "/天体", "/图表 距离", "/数据", "/帮助", "/取消", "/撤销"]: return
+	if awaiting_key or not command in ["/地月", "/碰撞时间线", "/继续", "/暂停", "/天体", "/图表 距离", "/数据", "/帮助", "/取消", "/撤销"]: return
 	local_command(command)
 	last_message_ms = Time.get_ticks_msec()
 

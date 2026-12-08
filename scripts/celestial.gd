@@ -55,11 +55,19 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 		node.material_override = black
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var disk := MeshInstance3D.new()
-		disk.mesh = ring_mesh(radius * 1.18, radius * 3.8)
-		disk.rotation_degrees = Vector3(20.0, 0.0, 15.0)
+		disk.name = "AccretionEmission"
+		# A bounded image plane evaluates only this hole's rays, not a
+		# full-screen effect. Disk orientation remains fixed in world space.
+		var patch := QuadMesh.new()
+		patch.size = Vector2.ONE * radius * 14.4
+		disk.mesh = patch
+		disk.rotation_degrees.z = 3.0
+		disk.custom_aabb = AABB(Vector3.ONE * -7.2 * radius, Vector3.ONE * 14.4 * radius)
 		disk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var emission := ShaderMaterial.new()
 		emission.shader = SandboxAccretion
+		emission.set_shader_parameter("light_lut", preload("res://assets/black_hole_light_lut.png"))
+		emission.set_shader_parameter("shadow_radius", radius)
 		disk.material_override = emission
 		node.add_child(disk)
 		materials.append(emission)

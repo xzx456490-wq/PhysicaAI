@@ -104,6 +104,26 @@ func impact_demo_state() -> Dictionary:
 	demo.rebaseline()
 	return demo.snapshot()
 
+# A comparison experiment, not a scripted collision: one planet begins at rest
+# relative to the hole; the other starts with tangential near-circular speed.
+func black_hole_demo_state() -> Dictionary:
+	var demo = get_script().new()
+	demo.reset("orbit")
+	var mass := 10.0
+	var outer := 1.5
+	var seeds := [
+		["演示黑洞", "black_hole", mass, [0.0,0.0,0.0], [0.0,0.0,0.0], schwarzschild_radius_au(mass), 0.14],
+		["直落行星", "planet", 3.00349e-6, [1.0,0.0,0.0], [0.0,0.0,0.0], 6371.0084/149597870.7, 0.085],
+		["绕行行星", "planet", 3.00349e-6, [0.0,0.0,outer], [sqrt(demo.g_constant*mass/outer),0.0,0.0], 6371.0084/149597870.7, 0.085]]
+	demo.bodies.clear()
+	for seed in seeds:
+		var b := body(seed[0],seed[2],seed[3],seed[4],seed[6])
+		b.merge({"uid":demo.allocate_uid(),"kind":seed[1],"physical_radius":seed[5]})
+		demo.bodies.append(b)
+	demo.rebaseline()
+	demo.initial_energy = demo.baseline_energy
+	return demo.snapshot()
+
 static func schwarzschild_radius_au(mass_solar: float) -> float:
 	return RS_AU_PER_SOLAR * mass_solar
 
@@ -202,7 +222,13 @@ func _merge(i: int, j: int, event_time: float) -> void:
 	var contact_position: Array = []
 	for k in 3:
 		contact_position.append(a.p[k] + normal[k] * (schwarzschild_radius_au(a.m) if capture else r_before))
-	var new_draw: float = clampf(a.radius * (total_radius/r_before), 1e-4, 10.0) if r_before > 0.0 and not capture else a.radius
+	var new_draw: float = a.radius
+	if capture:
+		# Match the mass-edit path: horizon and its depicted size grow with mass.
+		# The display clamp is never fed back into _contact or the Newtonian force.
+		new_draw = clampf(float(a.radius) * (combined / float(a.m)), 1e-4, 10.0)
+	elif r_before > 0.0:
+		new_draw = clampf(float(a.radius) * (total_radius/r_before), 1e-4, 10.0)
 	var pieces := []
 	if not capture and total_radius > 0.0 and surplus > 0.0:
 		pieces = _dispersal(a, b, combined, total_radius, new_draw, direction, normal, mass_ratio, incidence, surplus, binding, center, drift, mini(6, 66 - original_size))
