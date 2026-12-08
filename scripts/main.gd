@@ -27,6 +27,8 @@ var viewport_box: SubViewportContainer
 var chat_panel: PanelContainer
 var transcript: RichTextLabel
 var actions: RichTextLabel
+var encounter_hint: Label
+var encounter_focus_uid := -1
 var connection_hint: Label
 var settings_button: Button
 var settings_form: VBoxContainer
@@ -196,6 +198,16 @@ func build_ui() -> void:
 			reveal_tween.tween_property(transcript, "modulate:a", 1.0, 0.22).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 		if chart_viewport != null:
 			chart_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if transcript.visible and chart_embedded else SubViewport.UPDATE_DISABLED)
+	# A single live measurement inside the existing chat; no scene markers or log spam.
+	encounter_hint = Label.new()
+	encounter_hint.name = "EncounterReadout"
+	encounter_hint.add_theme_color_override("font_color", Color("abdedd"))
+	encounter_hint.add_theme_font_size_override("font_size", 13)
+	encounter_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	encounter_hint.gui_input.connect(_on_encounter_hint_input)
+	encounter_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	encounter_hint.hide()
+	column.add_child(encounter_hint)
 	var input_row = HBoxContainer.new()
 	input_row.add_theme_constant_override("separation", 16)
 	column.add_child(input_row)
@@ -1037,6 +1049,7 @@ func publish_solar_notices() -> void:
 
 func _process(_dt: float) -> void:
 	if not ready_done: return
+	refresh_encounter_hint()
 	refresh_chat_actions()
 	if not transcript.visible or chat_pinned or prompt_box.has_focus() or ai.busy or awaiting_key: return
 	var bar: VScrollBar = transcript.get_v_scroll_bar()
@@ -1044,6 +1057,35 @@ func _process(_dt: float) -> void:
 		last_message_ms = Time.get_ticks_msec()
 	elif Time.get_ticks_msec() - last_message_ms > 12000:
 		transcript.hide()
+
+func refresh_encounter_hint() -> void:
+	encounter_focus_uid = -1
+	if not solar_only or sim.mode != "orbit" or replay_source != null or awaiting_key or ai.busy or (is_instance_valid(settings_form) and settings_form.visible):
+		encounter_hint.hide()
+		return
+	var ruler = lab.edit_encounter
+	ruler.refresh()
+	if ruler.status.is_empty():
+		encounter_hint.hide()
+		return
+	for slot: int in [ruler.slots.x,ruler.slots.y]:
+		if slot >= 0 and slot < sim.bodies.size() and sim.bodies[slot].get("kind") == "black_hole" and lab.focus_id != slot:
+			encounter_focus_uid = int(sim.bodies[slot].uid)
+			break
+	var can_focus := encounter_focus_uid >= 0
+	encounter_hint.mouse_filter = Control.MOUSE_FILTER_STOP if can_focus else Control.MOUSE_FILTER_IGNORE
+	encounter_hint.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if can_focus else Control.CURSOR_ARROW
+	var line := "%s  ·  %s" % [ruler.caption,ruler.detail]
+	if can_focus: line += "  ·  点击聚焦黑洞"
+	if line != encounter_hint.text: encounter_hint.text = line
+	encounter_hint.show()
+
+func _on_encounter_hint_input(event: InputEvent) -> void:
+	if not event is InputEventMouseButton or event.button_index != MOUSE_BUTTON_LEFT or not event.pressed: return
+	refresh_encounter_hint()
+	if encounter_focus_uid < 0: return
+	encounter_hint.accept_event()
+	run_tool("focus_object",{"uid":encounter_focus_uid},false)
 
 func refresh_chat_actions() -> void:
 	var arrival: bool = lab.startup_flight and lab.flight_start_us >= 0
@@ -1183,6 +1225,9 @@ func save_experiment(path: String) -> Dictionary:
 	var data: Dictionary = sim.snapshot()
 	if solar_only and impact_demo_previous_scale > 0.0:
 		data["impact_demo_previous_scale"] = impact_demo_previous_scale
+	if sim.mode == "orbit":
+		var scale_uids: Array = lab.capture_scale_policy()
+		if not scale_uids.is_empty(): data["encounter_scale_uids"] = scale_uids
 	var err = Storage.write_json(path, data)
 	return {"ok": err == OK, "path": path, "error_code": err}
 
@@ -1203,6 +1248,8 @@ func load_experiment(path: String) -> Dictionary:
 	Engine.time_scale = sim.time_scale
 	if sim.mode == "rigid": lab.restore_rigids(sim.rigid_state.duplicate(true))
 	else: lab.rebuild_visuals()
+	if sim.mode == "orbit" and result.data.has("encounter_scale_uids"):
+		lab.restore_scale_policy(result.data.encounter_scale_uids)
 	if solar_only: lab.overview()
 	lab.freeze_rigids(sim.paused)
 	sample_clock = 0.0

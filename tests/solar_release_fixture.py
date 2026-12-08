@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from dev import find_godot
 
+POSITION_MOVE = "把太阳移到验收黑洞沿 X 轴正方向 0.012 AU 的位置，保持暂停。"
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--native", action="store_true", help="real desktop display; fail on wrong renderer")
@@ -50,18 +52,34 @@ def main():
                     return {"role":"assistant", "content":None, "tool_calls":[{
                         "id":f"release-{len(tools)}", "type":"function",
                         "function":{"name":tool,"arguments":json.dumps(arguments,ensure_ascii=False)}}]}
+                move = any(m["role"] == "user" and m["content"] == POSITION_MOVE for m in msgs)
                 if not tools:
                     answer = call("get_scene_state", {})
                 elif live and len(tools)==1:
                     assert tools[0]["ok"]
                     earth = next(b for b in tools[0]["state"]["bodies"] if b["name"]=="地球")
                     assert len(earth["p"]) == len(earth["v"]) == 3
-                    answer = call("spawn_object", {"kind":"black_hole","name":"验收黑洞",
-                                  "mass":10,"relative_to":"地球","position":[0.03,0,0],"velocity":[0,0,0]})
+                    if move:
+                        hole = next(b for b in tools[0]["state"]["bodies"] if b["name"] == "验收黑洞")
+                        p = list(hole["p"])
+                        p[0] += 0.012
+                        answer = call("apply_scene_edits", {"edits":[{
+                            "tool":"modify_property","arguments":{"name":"太阳","property":"position","value":p}}]})
+                    else:
+                        answer = call("spawn_object", {"kind":"black_hole","name":"验收黑洞",
+                                      "mass":10,"relative_to":"地球","position":[0.03,0,0],"velocity":[0,0,0]})
                 else:
                     assert len(tools) == (2 if live else 1) and all(t["ok"] for t in tools)
                     if live:
-                        assert tools[-1]["object"]["name"]=="验收黑洞"
+                        if move:
+                            receipt = tools[-1]
+                            assert receipt["changed"] and receipt["edits_count"]==1
+                            operation = receipt["operations"][0]
+                            assert operation["name"]=="太阳" and operation["property"]=="position"
+                            assert operation["before"]["mass_solar"] == operation["after"]["mass_solar"]
+                            assert operation["before"]["physical_radius_au"] == operation["after"]["physical_radius_au"]
+                        else:
+                            assert tools[-1]["object"]["name"]=="验收黑洞"
                     answer = {"role":"assistant","content":"本地夹具：已收到现场工具结果。"}
                 names = {c["id"]:c["function"]["name"] for m in msgs if m["role"]=="assistant" for c in m.get("tool_calls",[])}
                 requests.append([names[m["tool_call_id"]] for m in msgs if m["role"]=="tool"])
@@ -93,7 +111,7 @@ def main():
             server.shutdown()
     rounds = [[],["get_scene_state"]]
     if not args.baseline:
-        rounds.append(["get_scene_state","spawn_object"])
+        rounds.extend([["get_scene_state","spawn_object"], [], ["get_scene_state"], ["get_scene_state","apply_scene_edits"]])
     if errors or requests != rounds:
         raise RuntimeError(f"unexpected localhost flow {requests} / {errors}")
     (out/"http.json").write_text(json.dumps({"loopback_only":True,"rounds":requests,"no_authorization":True},indent=2),encoding="utf-8")

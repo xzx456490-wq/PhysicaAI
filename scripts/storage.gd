@@ -107,6 +107,15 @@ static func validate(d) -> String:
 			var derived := Simulation.schwarzschild_radius_au(b.m)
 			if absf(b.physical_radius - derived) > maxf(2e-17, 1e-8 * derived):
 				return "黑洞视界半径与质量不一致"
+	# Optional renderer metadata only; legacy saves without it are valid.
+	if d.has("encounter_scale_uids"):
+		if d.mode != "orbit" or not d.encounter_scale_uids is Array or d.encounter_scale_uids.size() > 64:
+			return "近遇显示尺度标识列表无效"
+		var locked := {}
+		for uid in d.encounter_scale_uids:
+			if not integer_in(uid,0,MAX_SAVED_ID) or locked.has(int(uid)) or not seen.has(int(uid)):
+				return "近遇显示尺度标识重复或不存在"
+			locked[int(uid)] = true
 	var impact_error := validate_impacts(d)
 	if not impact_error.is_empty(): return impact_error
 	for key in ["chaos", "pendulum"]:

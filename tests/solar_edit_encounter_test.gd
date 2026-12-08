@@ -19,7 +19,7 @@ func shoot(tag:String)->void:
 	await RenderingServer.frame_post_draw
 	var dir := OS.get_environment("ENCOUNTER_SHOTS")
 	DirAccess.make_dir_recursive_absolute(dir)
-	var img:Image=app.viewport3d.get_texture().get_image()
+	var img:Image=root.get_texture().get_image()
 	check(not img.is_empty() and img.save_png(dir.path_join(tag+".png"))==OK,"native Forward+ capture "+tag,img.get_size())
 func run():
 	app=load("res://main.tscn").instantiate()
@@ -36,7 +36,7 @@ func run():
 	var sum_r:float=app.sim.bodies[earth].physical_radius+app.sim.bodies[mercury].physical_radius
 	var radii:Array=[app.sim.bodies[earth].physical_radius,app.sim.bodies[mercury].physical_radius]
 	var masses:Array=[app.sim.bodies[earth].m,app.sim.bodies[mercury].m]
-	check(not ruler.visible and ruler.slots.x<0,"unmodified startup unaffected")
+	check(not app.encounter_hint.visible and ruler.slots.x<0,"unmodified startup unaffected")
 	lab.release_view()
 	lab.skip_flight()
 	lab.target=m*lab.WORLD_PER_AU
@@ -49,8 +49,8 @@ func run():
 	var pos:=m+axis*0.0007+depth*0.00045
 	check(move_at(pos).ok,"actual position tool")
 	var er:float=lab.visual_radius(earth)
-	check(ruler.slots==Vector2i(earth,mercury) and ruler.chart_fraction==0.0 and is_equal_approx(er,float(radii[0])*5.0),"stable 1x radius well before contact",er)
-	check(is_equal_approx(lab.visual_radius(mercury),float(radii[1])*5.0),"both bodies at same physical scale")
+	check(ruler.slots==Vector2i(earth,mercury) and absf(er-float(radii[0])*5.0)<1e-8,"stable 1x radius well before contact",er)
+	check(absf(lab.visual_radius(mercury)-float(radii[1])*5.0)<1e-8,"both bodies at same physical scale")
 	var start:Vector2=lab.camera.unproject_position(lab.bodies_visual[earth].position)
 	var target:Vector2=lab.camera.unproject_position(lab.bodies_visual[mercury].position)
 	var button:=InputEventMouseButton.new()
@@ -71,8 +71,9 @@ func run():
 	var projection:float=lab.camera.unproject_position(lab.bodies_visual[earth].position).distance_to(target)
 	check(lab.selected_id==earth and projection<1.2 and ruler.gap_km>20000 and app.sim.events.is_empty(),"actual Option drag puts Earth on Mercury's pixel, not its depth",{"gap_km":ruler.gap_km,"offset_px":projection})
 	check(is_equal_approx(er,lab.visual_radius(earth)) and app.sim.bodies[earth].m==masses[0] and app.sim.bodies[mercury].m==masses[1],"no dodge/resizing of mesh and no mass change")
-	ruler._process(0.0)
-	check(ruler.visible and "表面间距" in ruler.caption and "暂停摆位" in ruler.detail,"rendered negative annotation",ruler.caption)
+	ruler.refresh(true)
+	app.refresh_encounter_hint()
+	check(app.encounter_hint.visible and "表面间距" in app.encounter_hint.text,"rendered negative annotation",ruler.caption)
 	await shoot("negative-projected-overlap")
 	app.local_command("/继续")
 	app._physics_process(1e-6)
@@ -80,16 +81,18 @@ func run():
 	app.local_command("/暂停")
 	m=S.vector(app.sim.bodies[mercury].p)
 	check(move_at(m+axis*sum_r*0.85).ok,"place endpoint just inside physical contact")
-	ruler._process(0.0)
-	check(ruler.status=="overlap" and ruler.gap_km<0 and "继续后结算" in ruler.detail and app.sim.events.is_empty(),"before resume: contact preview only, no fictitious event",ruler.gap_km)
+	ruler.refresh(true)
+	app.refresh_encounter_hint()
+	check(ruler.status=="overlap" and ruler.gap_km<0 and "继续后结算" in ruler.detail and app.sim.events.is_empty(),"paused placement shows current geometric contact, not a solved collision",ruler.gap_km)
 	await shoot("positive-before-resume")
 	var n:int=app.sim.bodies.size()
 	app.local_command("/继续")
 	app._physics_process(1e-6)
-	ruler._process(0.0)
+	ruler.refresh(true)
+	app.refresh_encounter_hint()
 	var ev:Dictionary={} if app.sim.events.is_empty() else app.sim.events.back()
 	check(not ev.is_empty() and ev.type in ["merge","fragment"] and "地球" in [ev.survivor,ev.removed] and "水星" in [ev.survivor,ev.removed] and app.sim.bodies.size()!=n,"real solver confirmed same pair",ev.get("type"))
-	check(ruler.status=="confirmed" and ruler.visible and "已碰撞" in ruler.caption,"3-second visible confirmed result at computed contact",ruler.caption)
+	check(ruler.status=="confirmed" and app.encounter_hint.visible and "已碰撞" in app.encounter_hint.text,"bottom status confirms only an actual solver event",ruler.caption)
 	await shoot("positive-confirmed")
 	app.local_command("/撤销")
 	check(ruler.edited<0 or ruler.status!="confirmed","undo suppresses historical collision cue")

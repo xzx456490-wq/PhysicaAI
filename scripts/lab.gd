@@ -12,6 +12,15 @@ const OVERVIEW_PLANET_MAG := 920.0
 const OVERVIEW_STAR_STYLE := 0.66
 const ORBIT_COLORS = [Color("e3a46d"), Color("70c5f4"), Color("d39377"), Color("eecca0"), Color("87ccb8"), Color("aba399"), Color("f1d492"), Color("8cdbde"), Color("81aefb"), Color("c4c4bb")]
 var edit_encounter = preload("res://scripts/solar_edit_encounter.gd").new()
+# Render-only and keyed by solver UID (never by a mutable body-list slot).
+# Once the user moves a body, or two chart envelopes approach, these surfaces
+# stay at exactly one physical scale until reset/undo. Receding, changing
+# camera or losing a neighbour cannot magnify a surviving body again.
+var _metric_uids: Dictionary = {}
+var _point_sprites: Dictionary = {}
+var _point_quad: QuadMesh
+var _point_ink: ShaderMaterial
+const ENCOUNTER_MARGIN := 2.15
 var sim
 var camera: Camera3D
 var object_root: Node3D
@@ -204,7 +213,11 @@ func _update_black_hole_psf() -> void:
 	var center_world := hole.global_position
 	if camera.is_position_behind(center_world): return
 	var center_px := camera.unproject_position(center_world)
-	var radius_px := center_px.distance_to(camera.unproject_position(center_world + camera.global_basis.x * visual_radius(focus_id)))
+	# Project a radius measured in camera space. Adding a microscopic
+	# horizon to a many-AU world position first can round the entire radius away.
+	var depth := -camera.to_local(center_world).z
+	var px_per_world := get_viewport().get_visible_rect().size.y / (2.0*tan(deg_to_rad(camera.fov)*0.5)*maxf(camera.near,depth))
+	var radius_px := visual_radius(focus_id)*px_per_world
 	if radius_px <= 3.0: return
 	var viewport_rect := get_viewport().get_visible_rect()
 	var box := Rect2(center_px,Vector2.ZERO).grow(ceilf(radius_px * 8.25)).intersection(viewport_rect)
@@ -297,62 +310,143 @@ func _earth_moon_ids() -> Vector2i:
 		if b.name == "月球" and b.get("kind", "moon") == "moon": ids.y = i
 	return ids
 
-func _earth_moon_scale(ids: Vector2i) -> float:
-	if ids.x < 0 or ids.y < 0: return EARTH_MOON_DRAW_SCALE
-	var earth: Dictionary = sim.bodies[ids.x]
-	var moon: Dictionary = sim.bodies[ids.y]
-	var physical_span := float(earth.get("physical_radius", 0.0)) * 1.032 + float(moon.get("physical_radius", 0.0))
-	if physical_span <= 0.0: return EARTH_MOON_DRAW_SCALE
-	var separation := Simulation.distance64(earth.p, moon.p)
-	# Artistic enlargement cannot invent contact. When radii really meet,
-	# use physical scale (never shrink below actual size to hide a collision).
-	return clampf(0.83 * separation / physical_span, 1.0, EARTH_MOON_DRAW_SCALE)
-
 func _uses_earth_moon_radius(id: int, ids: Vector2i) -> bool:
 	return (id == ids.x or id == ids.y) and float(sim.bodies[id].get("physical_radius", 0.0)) > 0.0
 
-# Display-size policy only. Spend a fraction of each pair's *unused surface
-# gap* on artistic magnification. The sum of both allowances stays below 1.
-# A real contact exhausts that budget: the solid discs then draw at true size.
-func _safe_disc_radius(id: int, ids: Vector2i, wanted: float) -> float:
-	var b: Dictionary = sim.bodies[id]
-	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
-	if physical <= 0.0: return wanted
-	var is_added_moon: bool = b.get("kind") == "moon" and id != ids.y
-	var draw := maxf(physical, minf(wanted, physical * EARTH_MOON_DRAW_SCALE) if is_added_moon else wanted)
-	# A fixed star allowance leaves the art-directed diameter unconstrained
-	# throughout a normal Mercury orbit. Only a genuine close approach or
-	# oversized edit may reclaim magnification. Even two stars spend <100%.
-	var share := 0.48 if b.get("kind") == "star" else 0.40
-	for j in sim.bodies.size():
-		if j == id: continue
-		# This close pair already has its own common magnification; shrinking
-		# the Earth alone would destroy its size relationship to the Moon.
-		if (id == ids.x and j == ids.y) or (id == ids.y and j == ids.x): continue
-		var other: Dictionary = sim.bodies[j]
-		var other_physical := float(other.get("physical_radius", 0.0)) * WORLD_PER_AU
-		var sep := Simulation.distance64(b.p, other.p) * WORLD_PER_AU
-		var gap := maxf(0.0, sep - physical - other_physical)
-		draw = minf(draw, physical + share * gap)
-	return draw
+# These IDs are presentation state only. Camera bookmarks, undo and optional
+# save metadata restore the exact historical choice, not a new distance rule.
+func capture_scale_policy() -> Array:
+	if sim == null or sim.mode != "orbit": return []
+	var uids := []
+	for b: Dictionary in sim.bodies:
+		if _metric_uids.has(int(b.get("uid",-1))): uids.append(int(b.uid))
+	uids.sort()
+	return uids
 
-func _disc_radius_at(id: int, ids: Vector2i, pair_scale: float, gallery: float, planet_amount: float, earth_amount: float) -> float:
+func restore_scale_policy(saved: Array) -> void:
+	_metric_uids.clear()
+	if sim == null or sim.mode != "orbit": return
+	var live := {}
+	for b: Dictionary in sim.bodies: live[int(b.uid)] = true
+	for raw in saved:
+		# JSON save files represent integer UIDs as numbers.
+		if not (raw is int or raw is float) or not is_finite(float(raw)): continue
+		var uid := int(raw)
+		if float(uid) == float(raw) and live.has(uid): _metric_uids[uid] = true
+
+func lock_position_scale(uid: int) -> void:
+	if uid >= 0: _metric_uids[uid] = true
+
+# Largest authored solid disc across camera styles, NOT a capture radius.
+# Rings, corona, gas and positional symbols are deliberately not surfaces.
+func _chart_bound(b: Dictionary) -> float:
+	var physical := float(b.get("physical_radius",0.0))*WORLD_PER_AU
+	var portrait := float(b.radius)*2.0
+	match str(b.get("kind","")):
+		"planet": return maxf(portrait, physical*OVERVIEW_PLANET_MAG)
+		"moon":
+			if b.name == "月球": return maxf(physical*EARTH_MOON_DRAW_SCALE,physical*OVERVIEW_PLANET_MAG)
+			if physical > 0.0: return maxf(physical,minf(portrait*3.3,physical*EARTH_MOON_DRAW_SCALE))
+		"star": return maxf(physical,portrait)
+	return maxf(physical,portrait*3.3)
+
+func _refresh_encounter_scales() -> void:
+	if sim.mode != "orbit": return
+	var ids := _earth_moon_ids()
+	var bodies: Array = sim.bodies
+	var bounds := PackedFloat64Array()
+	bounds.resize(bodies.size())
+	var live := {}
+	for i in bodies.size():
+		var b: Dictionary = bodies[i]
+		var uid := int(b.uid)
+		var solid := float(b.get("physical_radius",0.0))*WORLD_PER_AU
+		bounds[i] = solid if powder_sources.has(uid) else _chart_bound(b)
+		if powder_sources.has(uid) and solid > 0.0: lock_position_scale(uid)
+		live[uid] = true
+	for uid in _metric_uids.keys():
+		if not live.has(uid): _metric_uids.erase(uid)
+	for uid in _point_sprites.keys():
+		if not live.has(uid):
+			_point_sprites[uid].queue_free()
+			_point_sprites.erase(uid)
+	for i in bodies.size():
+		var a: Dictionary = bodies[i]
+		var ua := int(a.uid)
+		for j in range(i+1,bodies.size()):
+			var b: Dictionary = bodies[j]
+			var ub := int(b.uid)
+			if _metric_uids.has(ua) and _metric_uids.has(ub): continue
+			# Zero-radius debris parcels have no solid shells. Do not allow
+			# an optical dust footprint to change another body's scale.
+			if (powder_sources.has(ua) and bounds[i] == 0.0) or (powder_sources.has(ub) and bounds[j] == 0.0): continue
+			var world_band := ENCOUNTER_MARGIN*(bounds[i]+bounds[j])
+			if (i==ids.x and j==ids.y) or (i==ids.y and j==ids.x):
+				# Normal geocentric local magnification is 24x; at system
+				# scale the unresolved Moon is hidden rather than displaced.
+				# Use that local envelope, not the 920x map symbol.
+				world_band = 1.45*EARTH_MOON_DRAW_SCALE*WORLD_PER_AU*(float(a.physical_radius)+float(b.physical_radius))
+			var separation_au := Simulation.distance64(a.p,b.p)
+			if separation_au*WORLD_PER_AU <= world_band:
+				lock_position_scale(ua)
+				lock_position_scale(ub)
+
+	# A metric Earth still near its actual Moon must not have a 24x
+	# satellite. Keep a coherent scale throughout the local pair even
+	# if only one member was involved in an external near encounter.
+	if mini(ids.x,ids.y) >= 0:
+		var earth: Dictionary = bodies[ids.x]
+		var moon: Dictionary = bodies[ids.y]
+		if _metric_uids.has(int(earth.uid)) or _metric_uids.has(int(moon.uid)):
+			var near_pair := 200.0*(float(earth.physical_radius)+float(moon.physical_radius))
+			if Simulation.distance64(earth.p,moon.p) < near_pair:
+				lock_position_scale(int(earth.uid))
+				lock_position_scale(int(moon.uid))
+
+# A real solver point can be followed without pretending its tracer is a
+# sphere. This depth-tested mark never participates in physics or ruler math.
+func _point_tracer(i: int, enabled: bool, horizon: float) -> void:
+	var uid := int(sim.bodies[i].uid)
+	var mark: MeshInstance3D = _point_sprites.get(uid)
+	if not enabled:
+		if is_instance_valid(mark): mark.hide()
+		return
+	if not is_instance_valid(mark):
+		if _point_quad == null:
+			_point_quad = QuadMesh.new()
+			_point_ink = ShaderMaterial.new()
+			_point_ink.shader = preload("res://shaders/encounter_point.gdshader")
+		mark = MeshInstance3D.new()
+		mark.name = "PointTracer_%d" % uid
+		mark.mesh = _point_quad
+		mark.material_override = _point_ink
+		mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		object_root.add_child(mark)
+		_point_sprites[uid] = mark
+	mark.position = bodies_visual[i].position
+	mark.set_instance_shader_parameter("horizon_world",horizon)
+	mark.show()
+
+func _disc_radius_at(id: int, ids: Vector2i, gallery: float, planet_amount: float, earth_amount: float) -> float:
 	var b: Dictionary = sim.bodies[id]
 	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
 	var parcel_draw := float(powder_sources.get(int(b.get("uid",-1)),{}).get("parcel_draw",0.0))
 	if parcel_draw>0.0: return parcel_draw
+	if _metric_uids.has(int(b.uid)): return physical
 	var wanted := float(b.radius) * 2.0
 	if _uses_earth_moon_radius(id, ids):
-		wanted = physical * lerpf(pair_scale, OVERVIEW_PLANET_MAG, earth_amount)
+		wanted = physical * lerpf(EARTH_MOON_DRAW_SCALE, OVERVIEW_PLANET_MAG, earth_amount)
 	elif b.get("kind") == "planet" and physical > 0.0:
 		wanted = lerpf(wanted, physical * OVERVIEW_PLANET_MAG, planet_amount)
 	else:
 		wanted *= lerpf(1.0, OVERVIEW_STAR_STYLE if b.get("kind") == "star" else 3.3, gallery)
-	return _safe_disc_radius(id, ids, edit_encounter.draw_radius(id, physical, wanted))
+	if b.get("kind") == "moon" and id != ids.y and physical > 0.0:
+		wanted = minf(wanted,physical*EARTH_MOON_DRAW_SCALE)
+	return maxf(physical,wanted)
 
 func close_radius(id: int) -> float:
 	var ids := _earth_moon_ids()
-	return _disc_radius_at(id, ids, _earth_moon_scale(ids), 0.0, 0.0, 0.0)
+	return _disc_radius_at(id, ids, 0.0, 0.0, 0.0)
 
 func _earth_moon_side(ids: Vector2i) -> Vector3:
 	var earth: Node3D = bodies_visual[ids.x]
@@ -520,7 +614,7 @@ func skip_flight() -> bool:
 # Ephemeral undo bookmark, not a simulation save. Store elapsed wall time
 # instead of a raw timestamp so restoring cannot resume an expired flight.
 func capture_view() -> Dictionary:
-	return {"focus_id": focus_id, "radius": focus_radius, "target": target,
+	return {"focus_id": focus_id, "radius": focus_radius, "target": target, "metric_uids": capture_scale_policy(),
 		"distance": distance, "azimuth": azimuth, "elevation": elevation,
 		"earth": orbital_closeup, "solar": solar_closeup, "overview": overview_composed,
 		"earth_moon": earth_moon_composed, "earth_moon_zoom": earth_moon_zoom,
@@ -532,6 +626,7 @@ func capture_view() -> Dictionary:
 
 func restore_view(saved: Dictionary) -> void:
 	if saved.is_empty(): return
+	if saved.has("metric_uids"): restore_scale_policy(saved.metric_uids)
 	focus_id = saved.focus_id if saved.focus_id >= 0 and saved.focus_id < bodies_visual.size() else -1
 	focus_radius = saved.radius
 	target = bodies_visual[focus_id].position if focus_id >= 0 else saved.target
@@ -578,12 +673,11 @@ func overview() -> void:
 		var horizontal := 1.0
 		var height := 0.0
 		var pair := _earth_moon_ids()
-		var pair_scale := _earth_moon_scale(pair)
 		for i in bodies_visual.size():
 			var relative: Vector3 = bodies_visual[i].position - target
 			var radius: float = sim.bodies[i].radius * (4.7 if sim.bodies[i].name == "土星" else 2.0)
 			if sim.mode == "orbit":
-				radius = _disc_radius_at(i, pair, pair_scale, 1.0, 1.0, 1.0) * (2.35 if sim.bodies[i].name == "土星" else 1.0)
+				radius = _disc_radius_at(i, pair, 1.0, 1.0, 1.0) * (2.35 if sim.bodies[i].name == "土星" else 1.0)
 			horizontal = maxf(horizontal, Vector2(relative.x, relative.z).length() + radius)
 			height = maxf(height, absf(relative.y) + radius)
 			for position_sample: Vector3 in paths[i]:
@@ -645,6 +739,7 @@ func make_stars() -> void:
 	add_child(node)
 
 func clear_objects() -> void:
+	_point_sprites.clear()
 	if earth_locator != null: earth_locator.visible = false
 	_clear_pair()
 	celestial.clear()
@@ -707,6 +802,8 @@ func setup() -> void:
 	update_camera()
 
 func rebuild_visuals() -> void:
+	_point_sprites.clear()
+	_metric_uids.clear()
 	edit_encounter.clear()
 	_reset_impacts()
 	powder_sources.clear()
@@ -723,6 +820,7 @@ func rebuild_visuals() -> void:
 	celestial.clear()
 	if sim.mode in ["orbit", "three_body"]:
 		_sync_body_nodes()
+		_refresh_encounter_scales()
 	elif sim.mode == "lorenz":
 		for i in 2:
 			var node = sphere(0.12, COLORS[i + 1], true)
@@ -1182,8 +1280,7 @@ func _draw_impact(event: Dictionary, now: int) -> void:
 		expired.node.visible=false
 		expired.node.queue_free()
 
-# When a close neighbor disappears at real contact, the old safe-display
-# clamp may release the surviving star's larger disk in a single frame.
+# A genuine merger or physical resize can put the old eye inside a survivor.
 # Keep the same view if outside it. If the camera is inside, restore an
 # ordinary focus distance along the same bearing (never move a body).
 func _clear_post_merge_star_eye(event: Dictionary) -> void:
@@ -1232,6 +1329,7 @@ func update_visuals() -> void:
 	grid_node.position.y = 0.065 if sim.mode == "rigid" else 0.0
 	if sim.mode in ["orbit", "three_body"]:
 		_sync_body_nodes()
+		_refresh_encounter_scales()
 		edit_encounter.refresh()
 		var remove_teleport := false
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
@@ -1357,7 +1455,6 @@ func apply_overview_style(amount: float, planet_amount: float, eye: Vector3) -> 
 		environment.ambient_light_energy = lerpf(0.035, 0.18, amount)
 	if sim != null and sim.mode == "orbit":
 		var ids := _earth_moon_ids()
-		var pair_scale := _earth_moon_scale(ids)
 		var earth_amount := planet_amount
 		if mini(ids.x,ids.y) >= 0 and maxi(ids.x,ids.y) < bodies_visual.size():
 			var earth: Node3D = bodies_visual[ids.x]
@@ -1380,8 +1477,14 @@ func apply_overview_style(amount: float, planet_amount: float, eye: Vector3) -> 
 			earth_amount *= smoothstep(0.20,1.00,eye.distance_to(bodies_visual[ids.x].position))
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
 			var base: float = bodies_visual[i].get_meta("mesh_radius")
-			var radius := _disc_radius_at(i, ids, pair_scale, amount, planet_amount, earth_amount)
-			bodies_visual[i].scale = Vector3.ONE * (radius / base)
+			var radius := _disc_radius_at(i, ids, amount, planet_amount, earth_amount)
+			# A true point probe has no solid to draw. Do not install a
+			# singular transform on it; resolved dust uses its optically
+			# separate parcel footprint above.
+			bodies_visual[i].visible = radius > 0.0
+			var metric_hole: bool = radius > 0.0 and sim.bodies[i].get("kind") == "black_hole" and _metric_uids.has(int(sim.bodies[i].uid))
+			_point_tracer(i,radius <= 0.0 or metric_hole,radius if metric_hole else 0.0)
+			if radius > 0.0: bodies_visual[i].scale = Vector3.ONE * (radius / base)
 		_update_moon_lod(ids, earth_amount)
 
 # At map scale Earth alone can be larger than the *entire* lunar orbit.
@@ -1571,7 +1674,7 @@ func _earth_moon_near(limit: float, eye: Vector3) -> float:
 		# Only tighten the clip at a very small surface clearance. It must
 		# never cut through a visible disc which is right in front of the eye.
 		if gap > 0.0: limit = minf(limit, 0.80*gap)
-	return maxf(0.000001,limit)
+	return maxf(1e-9,limit)
 
 # Screen-space fit uses the smaller frustum angle. All positions come from
 # live world transforms; pair mode has no write access to the simulation.
@@ -1626,12 +1729,11 @@ func _refresh_pair_view() -> float:
 	var b: Vector3 = bodies_visual[slots.y].position
 	var sep := a.distance_to(b)
 	var ids := _earth_moon_ids()
-	var pair_scale := _earth_moon_scale(ids)
 	# A wide Earth/Mercury frame is still a planetary comparison. If the
 	# Moon itself was requested, preserve both precise subjects instead.
 	var survey := smoothstep(0.20, 1.0, sep) if pair_mode == "frame" and slots.x != ids.y and slots.y != ids.y else 0.0
-	var ra := _framing_radius(slots.x, _disc_radius_at(slots.x, ids, pair_scale, 0.0, survey, survey))
-	var rb := _framing_radius(slots.y, _disc_radius_at(slots.y, ids, pair_scale, 0.0, survey, survey))
+	var ra := _framing_radius(slots.x, _disc_radius_at(slots.x, ids, 0.0, survey, survey))
+	var rb := _framing_radius(slots.y, _disc_radius_at(slots.y, ids, 0.0, survey, survey))
 	if pair_mode == "aim":
 		# Ride above the first body's limb, with the second body on-axis.
 		# Physical occlusions by a third body remain possible.
@@ -1688,7 +1790,7 @@ func update_camera() -> void:
 			shown_pivot = start_pivot.lerp(target, t)
 			shown_angles = Vector2(lerp_angle(start_angles.x, bearing, t), lerpf(start_angles.y, elevation, t))
 		# Logarithmic dolly plus clearance while crossing the space between bodies.
-		shown_distance = exp(lerpf(log(maxf(0.001, start_distance)), log(maxf(0.001, distance)), t))
+		shown_distance = exp(lerpf(log(maxf(1e-8, start_distance)), log(maxf(1e-8, distance)), t))
 		if not startup_flight:
 			shown_distance += start_pivot.distance_to(target) * 0.34 * sin(PI * t)
 		shown_frame = start_frame.lerp(framing, t)
@@ -1702,18 +1804,24 @@ func update_camera() -> void:
 	var ray := Vector3(sin(a) * cos(e), sin(e), cos(a) * cos(e))
 	apply_overview_style(gallery, planet_amount, shown_pivot + ray * shown_distance)
 	_clear_earth_moon_eye(ray)
+	# Keep the eye representably outside a microscopic focus target when
+	# its world origin is many AU away on a float32 desktop build. This is
+	# a camera precision limit, never a minimum body or capture radius.
+	var extent := shown_pivot.abs()
+	shown_distance = maxf(shown_distance,maxf(2e-8,extent[extent.max_axis_index()]*2.4e-7))
 	var eye := shown_pivot + ray * shown_distance
 	# Small local objects need a bounded near/far ratio: a sub-millimetric
 	# near plane with the overview far plane collapses the float frustum.
-	var near_limit := clampf(shown_distance * 0.20, 0.000001, maxf(0.002, shown_distance/10000.0))
+	var near_limit := clampf(shown_distance * 0.20, 1e-9, maxf(0.002, shown_distance/10000.0))
 	var near_clip := _earth_moon_near(near_limit, eye)
 	camera.near = near_clip
 	camera.far = minf(maxf(2500.0, shown_distance*3.0), near_clip*240000.0)
 	if not pair_mode.is_empty():
 		# Wide custom systems must not clip the selected distant subject.
 		camera.far = maxf(camera.far, shown_distance * 1.6)
-	camera.position = eye
-	camera.look_at(shown_pivot, Vector3.UP)
+	# The ray is already normalized; avoid subtracting two almost equal
+	# float32 world coordinates a second time to reconstruct orientation.
+	camera.transform = Transform3D(Basis.looking_at(-ray,Vector3.UP),eye)
 	camera.rotate_object_local(Vector3.UP, shown_frame.x)
 	camera.rotate_object_local(Vector3.RIGHT, shown_frame.y)
 	camera.rotate_object_local(Vector3.BACK, shown_frame.z)
@@ -1876,7 +1984,15 @@ func pick(screen: Vector2) -> void:
 	var near_id := -1
 	var near_pixels := 24.0
 	for i in items.size():
-		if not items[i].visible or camera.is_position_behind(items[i].position): continue
+		if camera.is_position_behind(items[i].position): continue
+		if not items[i].visible:
+			var marker: MeshInstance3D = _point_sprites.get(int(sim.bodies[i].uid)) if sim.mode == "orbit" else null
+			if is_instance_valid(marker) and marker.visible:
+				var px := screen.distance_to(camera.unproject_position(marker.position))
+				if px < minf(5.0,near_pixels):
+					near_id = i
+					near_pixels = px
+			continue
 		if sim.mode in ["orbit", "three_body"]:
 			var v: Vector3 = items[i].position - origin
 			var along := v.dot(ray)

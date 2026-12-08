@@ -1,139 +1,174 @@
 extends Node2D
-## Render-only ruler for deliberately relocated planets. Screen symbols never represent surfaces.
+## Read-only proximity measurement for the bottom chat bar. No viewport overlay,
+## speculative motion, changes to the mesh transform, or feedback into the solver.
 const S = preload("res://scripts/simulation.gd")
 const AU_KM := 149597870.7
+const NO_PAIR := Vector2i(-1,-1)
+const PERIOD_MS := 120
 var lab
 var edited := -1
-var pair := Vector2i(-1,-1)
-var slots := Vector2i(-1,-1)
-var chart_fraction := 1.0
-var gap_km := INF
+var pair := NO_PAIR          # Stable UIDs of the subjects.
+var slots := NO_PAIR         # Their current indices in the solver.
+var gap_km := INF            # Signed clearance to the *solver* threshold.
 var caption := ""
 var detail := ""
-var names := ""
-var points := PackedVector2Array()
+var status := ""
 var last_event := 0
 var notice_until := 0
-var contact_position := Vector3.ZERO
-var status := ""
-var font := SystemFont.new()
+var _sample_after := 0
 
-func _ready() -> void:
-	z_index = 9
-	font.font_names = PackedStringArray(["PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Arial"])
+func _forget_pair() -> void:
+	pair = NO_PAIR
+	slots = NO_PAIR
+	gap_km = INF
+	caption = ""
+	detail = ""
+	status = ""
 
 func clear() -> void:
+	_forget_pair()
 	edited = -1
-	pair = Vector2i(-1,-1)
-	slots = Vector2i(-1,-1)
 	notice_until = 0
-	chart_fraction = 1.0
-	caption = ""
-	status = ""
-	points.clear()
-	hide()
+	_sample_after = 0
+	last_event = _latest_event()
+
+func _latest_event() -> int:
+	return 0 if lab == null or lab.sim == null or lab.sim.events.is_empty() else int(lab.sim.events.back().event_id)
 
 func watch(uid: int) -> void:
-	if edited != uid or notice_until > 0: clear()
+	lab.lock_position_scale(uid)
 	edited = uid
-	last_event = 0 if lab.sim.events.is_empty() else int(lab.sim.events.back().event_id)
-	refresh()
+	notice_until = 0
+	last_event = _latest_event()
+	refresh(true)
 
-func refresh() -> void:
-	if edited < 0 or lab.sim == null: return
-	if lab.sim.mode != "orbit":
-		clear()
-		return
-	if notice_until > 0:
-		if Time.get_ticks_msec() >= notice_until: clear()
-		return
-	# Only two original, relocated planetary solids; never hijack lunar/stellar/capture cues.
-	if pair.y >= 0 and not lab.sim.events.is_empty() and int(lab.sim.events.back().event_id) > last_event:
-		for event: Dictionary in lab.sim.events:
-			if int(event.event_id) <= last_event: continue
-			if (event.survivor_uid == pair.x and event.removed_uid == pair.y) or (event.survivor_uid == pair.y and event.removed_uid == pair.x):
-				status = "confirmed"
-				caption = names + (" · 已碰撞碎裂" if event.type == "fragment" else " · 已碰撞合并")
-				detail = "物理求解已确认接触"
-				contact_position = S.vector(event.contact_position)*lab.WORLD_PER_AU
-				notice_until = Time.get_ticks_msec() + 3000
-				slots = Vector2i(-1,-1)
-				chart_fraction = 1.0
-				return
-		last_event = int(lab.sim.events.back().event_id)
-	var i := -1
-	for k in lab.sim.bodies.size():
-		if int(lab.sim.bodies[k].uid) == edited: i = k; break
-	if i < 0 or lab.sim.bodies[i].get("kind") != "planet" or float(lab.sim.bodies[i].get("physical_radius",0.0)) <= 0.0:
-		clear()
-		return
-	var a: Dictionary = lab.sim.bodies[i]
-	var score := INF
-	var other := -1
-	var d := INF
-	var surfaces := 0.0
-	for k in lab.sim.bodies.size():
-		var b: Dictionary = lab.sim.bodies[k]
-		if i == k or b.get("kind") != "planet" or float(b.get("physical_radius",0.0)) <= 0.0: continue
-		var sum_r := float(a.physical_radius) + float(b.physical_radius)
-		if sum_r <= 0.0: continue
-		var sep := S.distance64(a.p,b.p)
-		# Enter before the old enlarged meshes spend their separation budget.
-		var band := maxf(64.0*sum_r,minf(0.22,4.0*lab.OVERVIEW_PLANET_MAG*sum_r))
-		var rank := sep/band
-		if rank < score: score = rank; other = k; d = sep; surfaces = sum_r
-	if other < 0 or score >= 1.0:
-		slots = Vector2i(-1,-1)
-		pair = Vector2i(-1,-1)
-		chart_fraction = 1.0
-		status = ""
-		hide()
-		return
-	var b: Dictionary = lab.sim.bodies[other]
-	slots = Vector2i(i,other)
-	pair = Vector2i(edited,int(b.uid))
-	names = "%s / %s" % [a.name,b.name]
-	chart_fraction = smoothstep(0.22,1.0,score)
-	gap_km = (d-surfaces)*AU_KM
-	status = "overlap" if gap_km <= 0.0 else "separate"
-	caption = names + (" · 表面已接触" if gap_km <= 0.0 else (" · 表面间距 %s km" % String.num(gap_km,0)))
-	if lab.sim.collision_mode != "merge": detail = "碰撞已关闭"
-	elif lab.sim.paused:
-		detail = "暂停摆位 · 继续后结算" if gap_km <= 0.0 else "暂停摆位 · 不扫过拖动路径"
-	else: detail = "三维表面间距 · 尚未碰撞" if gap_km > 0.0 else "等待求解下一步"
+# Read solver events even if the original subjects have already been removed.
+# Historical records present at scene rebuild/undo are NOT a new live collision.
+func _notice_new_events(now: int) -> bool:
+	var latest := _latest_event()
+	if latest <= last_event: return false
+	last_event = latest
+	var e: Dictionary = lab.sim.events.back()
+	var left := str(e.get("survivor",""))
+	var right := str(e.get("removed",""))
+	if left.is_empty() or right.is_empty(): return false
+	var result: String
+	if e.get("cause") == "tidal_disruption":
+		left = str(e.get("source_name","黑洞"))
+		result = "潮汐撕裂，未计为吞入"
+	else:
+		result = {"fragment":"已碰撞碎裂","merge":"已碰撞合并","capture":"已跨入视界，确认吞入"}.get(e.get("type"),"")
+	if result.is_empty(): return false
+	_forget_pair()
+	status = "confirmed"
+	caption = "%s / %s · %s" % [left,right,result]
+	detail = "根据现场物理事件 #%d" % latest
+	notice_until = now + 3000
+	return true
 
-func draw_radius(id: int, physical: float, wanted: float) -> float:
-	if slots.x != id and slots.y != id: return wanted
-	return lerpf(physical,wanted,chart_fraction)
+func _discs(bodies: Array) -> Dictionary:
+	var discs := {}
+	if not is_instance_valid(lab.camera) or not lab.camera.is_inside_tree(): return discs
+	var c: Camera3D = lab.camera
+	var bounds := c.get_viewport().get_visible_rect()
+	for i in mini(bodies.size(),lab.bodies_visual.size()):
+		var center := S.vector(bodies[i].p) * float(lab.WORLD_PER_AU)
+		if c.is_position_behind(center): continue
+		var xy := c.unproject_position(center)
+		var radius: float = lab.visual_radius(i)
+		if radius <= 0.0: continue
+		var px := xy.distance_to(c.unproject_position(center+c.global_basis.x*radius))
+		# The luminous frame is not an event horizon. It only makes this pair
+		# a useful measurement candidate; do not claim the disc pixels touched.
+		var envelope := px * (2.45 if bodies[i].get("kind") == "black_hole" else 1.0)
+		if not bounds.grow(envelope).has_point(xy): continue
+		discs[i] = Vector4(xy.x,xy.y,px,envelope)
+	return discs
 
-func _process(_dt: float) -> void:
-	refresh()
-	points.clear()
-	if status.is_empty() or lab == null or lab.camera == null: hide(); return
-	var subjects: Array = [contact_position] if notice_until > 0 else [S.vector(lab.sim.bodies[slots.x].p)*lab.WORLD_PER_AU, S.vector(lab.sim.bodies[slots.y].p)*lab.WORLD_PER_AU]
-	for center: Vector3 in subjects:
-		if lab.camera.is_position_behind(center): hide(); return
-		points.append(lab.camera.unproject_position(center))
-	var bounds := get_viewport_rect()
-	if not bounds.has_point(points[0]) and not bounds.has_point(points[-1]): hide(); return
-	show()
-	queue_redraw()
+func _projection(discs: Dictionary, i: int, j: int) -> int:
+	if not (discs.has(i) and discs.has(j)): return 0
+	var a: Vector4 = discs[i]
+	var b: Vector4 = discs[j]
+	# No default pair from two subpixel symbols that never formed visible discs.
+	if maxf(a.w,b.w) < 1.5: return 0
+	var sep := Vector2(a.x-b.x,a.y-b.y).length()
+	if sep <= a.z+b.z: return 2
+	return 1 if sep <= a.w+b.w else 0
 
-func _draw() -> void:
-	if points.is_empty(): return
-	var tone := Color("ffd290") if status != "separate" else Color("96dfdf")
-	var shadow := Color(0.012,0.021,0.042,0.90)
-	var mid := (points[0]+points[-1])*0.5
-	if points.size() == 2 and points[0].distance_to(points[1]) > 16.0:
-		draw_dashed_line(points[0],points[1],Color(tone,0.55),1.0,5.0,true)
-	for p in points:
-		draw_arc(p,6,PI*0.13,PI*0.86,16,tone,1.5,true)
-		draw_arc(p,6,PI*1.13,PI*1.86,16,tone,1.5,true)
-	var w := maxf(font.get_string_size(caption,HORIZONTAL_ALIGNMENT_LEFT,-1,15).x,font.get_string_size(detail,HORIZONTAL_ALIGNMENT_LEFT,-1,13).x)
-	var bounds := get_viewport_rect().size
-	var pos := Vector2(clampf(mid.x+25,8,maxf(8,bounds.x-w-10)),clampf(mid.y-27,24,maxf(24,bounds.y-55)))
-	draw_line(mid, pos+Vector2(0,4),Color(tone,0.6),1.0,true)
-	draw_string_outline(font,pos,caption,HORIZONTAL_ALIGNMENT_LEFT,-1,15,4,shadow)
-	draw_string(font,pos,caption,HORIZONTAL_ALIGNMENT_LEFT,-1,15,tone)
-	draw_string_outline(font,pos+Vector2(0,19),detail,HORIZONTAL_ALIGNMENT_LEFT,-1,13,4,shadow)
-	draw_string(font,pos+Vector2(0,19),detail,HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("d1d6df"))
+func refresh(force := false) -> void:
+	if lab == null or lab.sim == null or lab.sim.mode != "orbit" or not lab.solar_navigation:
+		if not status.is_empty(): clear()
+		return
+	var now := Time.get_ticks_msec()
+	if _notice_new_events(now) or now < notice_until: return
+	if not force and now < _sample_after: return
+	_sample_after = now + PERIOD_MS
+	notice_until = 0
+	var bodies: Array = lab.sim.bodies
+	var discs := _discs(bodies)
+	var best := INF
+	var winner := NO_PAIR
+	var best_projection := 0
+	var selected_pair: Vector2i = lab.pair_uids if not lab.pair_mode.is_empty() else NO_PAIR
+	for i in bodies.size():
+		var a: Dictionary = bodies[i]
+		for j in range(i+1,bodies.size()):
+			var b: Dictionary = bodies[j]
+			var uid_a := int(a.uid)
+			var uid_b := int(b.uid)
+			var is_edit := edited == uid_a or edited == uid_b
+			var explicit_pair := (uid_a == selected_pair.x and uid_b == selected_pair.y) or (uid_b == selected_pair.x and uid_a == selected_pair.y)
+			var interested: bool = is_edit or explicit_pair or lab.selected_id in [i,j] or lab.focus_id in [i,j]
+			var sep := S.distance64(a.p,b.p)
+			var threshold := S._contact(a,b)
+			if threshold <= 0.0: continue # Two unresolved point parcels have no material/capture surface.
+			var tide := S.tidal_radius_au(a,b)
+			var extent := maxf(threshold,maxf(tide,float(a.get("physical_radius",0.0))+float(b.get("physical_radius",0.0))))
+			var near_band := maxf(1e-15,extent*(24.0 if interested else 10.0))
+			var projection := _projection(discs,i,j)
+			# Don't bring back Moon tracking during the ordinary Earth–Moon
+			# orbit, including the first camera flight. An explicit pair, a
+			# deliberate edit or an actual close approach can show a readout.
+			var normal_lunar: bool = (a.name == "地球" and b.name == "月球") or (a.name == "月球" and b.name == "地球")
+			if normal_lunar and not explicit_pair and not is_edit and sep > near_band: continue
+			if projection == 0 and sep > near_band and not explicit_pair: continue
+			var tier := 0.0 if sep <= maxf(tide,threshold) else (1.0 if explicit_pair else (2.0 if interested else 3.0))
+			var score := tier*10.0 + minf(2.0,sep/near_band)
+			if projection > 0: score -= 0.15
+			if (pair.x == uid_a and pair.y == uid_b) or (pair.y == uid_a and pair.x == uid_b): score -= 0.08
+			if score < best:
+				best = score
+				winner = Vector2i(j,i) if uid_b == edited else Vector2i(i,j)
+				best_projection = projection
+	if winner.x < 0:
+		_forget_pair()
+		return
+	slots = winner
+	var a: Dictionary = bodies[winner.x]
+	var b: Dictionary = bodies[winner.y]
+	pair = Vector2i(int(a.uid),int(b.uid))
+	var d := S.distance64(a.p,b.p)
+	gap_km = (d-S._contact(a,b))*AU_KM
+	var ha := S._bh(a)
+	var hb := S._bh(b)
+	var hole := ha or hb
+	var label := ("双视界间距" if ha and hb else "目标中心距视界") if hole else "表面间距"
+	status = "separate" if gap_km > 0.0 else "overlap"
+	var clearance := _km(absf(gap_km))+" km" if gap_km != 0.0 else "0 km"
+	caption = "%s / %s · %s %s" % [a.name,b.name,label,clearance if gap_km >= 0.0 else "−"+clearance]
+	if lab.sim.collision_mode != "merge":
+		detail = "碰撞结算已关闭"
+	elif status == "overlap":
+		detail = "暂停摆位 · 继续后结算" if lab.sim.paused else "已达物理阈值 · 待求解"
+	elif hole and d <= S.tidal_radius_au(a,b):
+		detail = "已入潮汐区 · 尚未吞入"
+	else:
+		var outcome := "未吞入" if hole else "未碰撞"
+		detail = ("仅投影重合 · " if best_projection == 2 else ("亮盘是光 · " if best_projection == 1 else ""))+outcome
+		if lab.sim.paused: detail += " · 暂停摆位"
+
+func _km(number: float) -> String:
+	# Never round a small positive clearance to “0 km”.
+	if number >= 1.0: return String.num(number,0)
+	if number >= 0.01: return String.num(number,2)
+	return String.num_scientific(number)

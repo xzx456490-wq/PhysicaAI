@@ -80,8 +80,64 @@ func first():
 			ck("mass, offset and velocity match requested live Earth state",hole.kind=="black_hole" and absf(hole.m-10.0)<1e-9 and app.sim.distance64(hole.p,[earth.p[0]+0.03,earth.p[1],earth.p[2]])<1e-8 and app.sim.distance64(hole.v,earth.v)<1e-8)
 		ck("direct edit preserves original clock and pause policy",app.sim.paused and absf(app.sim.time-float(before.time))<1e-9)
 		await capture_native("live-edit")
+		var with_hole: Dictionary = app.sim.snapshot()
+		var sun_id: int = app.Router.lookup_name(app.sim.bodies,"太阳")
+		var far: Array = app.sim.bodies[bh_id].p.duplicate()
+		far[0] += 0.040
+		chat("/批量修改 "+JSON.stringify({"edits":[{"tool":"modify_property","arguments":{"name":"太阳","property":"position","value":far}}]}))
+		var far_scene: Dictionary = app.sim.snapshot()
+		var initial_sun_radius: float = app.lab.visual_radius(sun_id)
+		var undo_far: int = app.undo_stack.size()
+		ck("bottom-chat position edit applied without a confirmation",app.sim.distance64(app.sim.bodies[sun_id].p,far)<1e-10 and app.sim.paused)
+		chat("把太阳移到验收黑洞沿 X 轴正方向 0.012 AU 的位置，保持暂停。")
+		deadline = Time.get_ticks_msec() + 75000
+		while app.ai.busy and Time.get_ticks_msec() < deadline: await process_frame
+		ck("loopback AI position edit was directly executed once",not app.ai.busy and app.ai.call_count==2 and app.ai.rounds==3 and app.undo_stack.size()==undo_far+1)
+		ck("AI position edit respects pause, true centres, immutable radius/mass and no false contact",
+			app.sim.paused and app.sim.time==with_hole.time and app.sim.events.is_empty()
+			and app.sim.bodies[sun_id].physical_radius==with_hole.bodies[sun_id].physical_radius
+			and app.sim.bodies[sun_id].m==with_hole.bodies[sun_id].m
+			and absf(app.sim.distance64(app.sim.bodies[sun_id].p,app.sim.bodies[bh_id].p)-0.012)<1e-9)
+		var relocated_sun_radius: float = app.lab.visual_radius(sun_id)
+		ck("relocating a star beside a black hole does not squeeze the stellar surface",initial_sun_radius>0.0 and absf(initial_sun_radius-relocated_sun_radius)<initial_sun_radius*1e-5)
+		chat("/同框 太阳 验收黑洞")
+		chat("/跳过")
+		app.lab.edit_encounter.refresh(true)
+		app.refresh_encounter_hint()
+		var model_after_edit: Dictionary = app.sim.snapshot()
+		# Exercise actual root mouse input against the measured bottom receipt,
+		# not a synthetic action handler invocation.
+		await process_frame
+		var move := InputEventMouseMotion.new()
+		move.position = app.encounter_hint.get_global_rect().get_center()
+		root.push_input(move,true)
+		for pressed: bool in [true,false]:
+			var click := InputEventMouseButton.new()
+			click.position = app.encounter_hint.get_global_rect().get_center()
+			click.button_index = MOUSE_BUTTON_LEFT
+			click.pressed = pressed
+			root.push_input(click,true)
+		app.lab.skip_flight()
+		ck("clicking the black-hole receipt focuses the real body and never changes physics",
+			app.lab.focus_id==bh_id and app.sim.snapshot()==model_after_edit)
+		var focal_depth: float = -app.lab.camera.to_local(app.lab.bodies_visual[bh_id].global_position).z
+		ck("small real black hole has visible close framing outside the near plane",
+			focal_depth>app.lab.camera.near+app.lab.visual_radius(bh_id) and app.lab.black_hole_psf_rect.visible)
+		await capture_native("focused-real-black-hole")
+		chat("/保存 encounterScaleSmoke")
+		var scale_save: Dictionary = app.Storage.read_experiment(out.path_join("experiments/encounterScaleSmoke.json"))
+		ck("native save records only valid resolved scale UIDs",scale_save.ok and scale_save.data.get("encounter_scale_uids",[]).any(func(uid): return int(uid)==int(app.sim.bodies[sun_id].uid)))
+		if scale_save.ok:
+			var bad: Dictionary = scale_save.data.duplicate(true)
+			bad.encounter_scale_uids = [999999999999]
+			ck("bogus saved scale identifier is rejected",not app.Storage.validate(bad).is_empty())
 		chat("/撤销")
-		ck("single undo restores entire live state",app.sim.snapshot()==before)
+		ck("single undo restores the pre-move black-hole scene and the displayed solar radius",
+			app.sim.snapshot()==far_scene and is_equal_approx(app.lab.visual_radius(sun_id),initial_sun_radius))
+		chat("/撤销")
+		ck("second undo restores exact pre-move scene",app.sim.snapshot()==with_hole)
+		chat("/撤销")
+		ck("third undo restores original live state",app.sim.snapshot()==before)
 	chat("/添加 恒星 验收星")
 	chat("/保存 releaseSmoke")
 	ck("saved a distinct eleven-body scene",app.sim.bodies.size()==11 and FileAccess.file_exists(out.path_join("experiments/releaseSmoke.json")))
@@ -109,6 +165,15 @@ func first():
 
 func restart():
 	ck("fresh process reloads endpoint/model but no secret",app.ai.endpoint=="http://127.0.0.1:%d/v1/chat/completions"%port and app.ai.model=="offline-contract" and app.ai.api_key.is_empty() and not app.ai.busy)
+	if not baseline:
+		chat("/载入 encounterScaleSmoke")
+		var sun_idx: int = app.Router.lookup_name(app.sim.bodies,"太阳")
+		var hole_idx: int = app.Router.lookup_name(app.sim.bodies,"验收黑洞")
+		var valid := sun_idx >= 0 and hole_idx >= 0
+		ck("fresh process restores the live scene and its stable solar render scale",
+			valid and app.sim.paused and app.sim.events.is_empty()
+			and absf(app.sim.distance64(app.sim.bodies[sun_idx].p,app.sim.bodies[hole_idx].p)-0.012)<1e-9
+			and absf(app.lab.visual_radius(sun_idx)-5.0*float(app.sim.bodies[sun_idx].physical_radius))<1e-8)
 	chat("/载入 releaseSmoke")
 	var labels: Array=[]
 	for b in app.sim.bodies: labels.append(b.name)
