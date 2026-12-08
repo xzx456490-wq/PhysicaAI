@@ -21,3 +21,13 @@ The full engine license is available in the chat command /许可.
 
 Universe Sandbox is a visual reference only. No code, UI or assets
 from Universe Sandbox are included or redistributed here.
+
+Moon overview locator thumbnail: NASA's Scientific Visualization Studio,
+CGI Moon Kit (2019, lroc_color_poles_1k.jpg, originally 1024 × 512;
+locally resampled to 384 × 192), derived from the LRO Camera WAC color
+mosaic with polar albedo filled by NASA before distribution. No height
+or displacement map is used.
+Visualizer: Ernie Wright; scientist: Noah Petro.
+https://svs.gsfc.nasa.gov/4720/
+The badge displays an orthographic illustration with fixed lighting
+derived from that map. It is not a photograph or the simulated lunar phase.

@@ -18,6 +18,7 @@ var object_root: Node3D
 var trail_node: MeshInstance3D
 var grid_node: MeshInstance3D
 var bodies_visual: Array = []
+const FragmentAfterglow = preload("res://scripts/solar_fragment_afterglow.gd")
 const ImpactShader = preload("res://shaders/sandbox_impact.gdshader")
 const EjectaGlintsShader = preload("res://shaders/sandbox_ejecta_glints.gdshader")
 const ImpactDustShader = preload("res://shaders/sandbox_impact_dust.gdshader")
@@ -1042,7 +1043,7 @@ func impact_demo_view(center_au: Array, width_au: float, heading: float = 0.0) -
 
 func _reset_impacts() -> void:
 	for child in get_children():
-		if child.get_script() == StellarContact:
+		if child.get_script() in [StellarContact,FragmentAfterglow]:
 			child.hide()
 			child.queue_free()
 	for effect in impact_effects:
@@ -1106,7 +1107,9 @@ func _impact_spray(parent: Node3D, label: String, shader: Shader, count: int, ra
 func _draw_impact(event: Dictionary, now: int) -> void:
 	var id := int(event.event_id)
 	var kind: String = event.type
-	# Presentation only: neither optical layer alters the measured event.
+	if kind=="fragment":
+		FragmentAfterglow.show_event(self,event,now)
+	# Presentation only: no optical layer alters the measured event.
 	if kind=="capture":
 		CaptureInfall.show_event(self,event)
 		return
