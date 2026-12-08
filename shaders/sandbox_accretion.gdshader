@@ -57,7 +57,7 @@ vec3 emitter(vec2 ray, vec3 n, float b, float phi, out float opacity, out float 
 	float edge_width = clamp(fwidth(r)*0.25, 0.035, 0.16);
 	// No optically bright gas in the model's plunging region (ISCO at 3 Rs).
 	float inner = smoothstep(1.155-edge_width, 1.42+edge_width, r);
-	float outer = 1.0-smoothstep(4.05, 5.2, r);
+	float outer = 1.0-smoothstep(4.2, 7.45, r);
 	float delta = max(0.0, r-1.26);
 	float density = inner*outer;
 	vec3 direction = vec3(ray*sin(phi),cos(phi));
@@ -67,10 +67,16 @@ vec3 emitter(vec2 ray, vec3 n, float b, float phi, out float opacity, out float 
 	vec2 swirled = vec2(cos(winding),sin(winding));
 	float veins = noise2(swirled*3.1+vec2(r*2.6,0.55*r));
 	float shear = noise2(swirled*6.5+vec2(r*4.2,-r*0.4));
+	// Tapered, independently shearing filaments instead of a uniform white band.
+	vec2 fil_q = swirled*vec2(15.0,8.0)+vec2(r*19.4+3.6*shear,-r*3.2);
+	float sharp = 1.0-smoothstep(0.32,1.65,length(fwidth(fil_q)));
+	float filaments = (noise2(fil_q)-0.5)*sharp;
 	float speedsign = dot(cross(n,direction),vec3(0.0,0.0,1.0));
-	float boost = pow(1.0/(1.0-0.15*speedsign/sqrt(max(1.0,r))),2.0);
-	float glow = 1.66*density*exp(-0.87*delta)*(0.68+0.33*veins+0.18*shear)*boost;
-	vec3 temperature = mix(vec3(0.70,0.79,1.04),vec3(1.06,1.01,0.91),0.73*exp(-0.72*delta));
+	float boost = pow(1.0/(1.0-0.10*speedsign/sqrt(max(1.0,r))),2.0);
+	float core = 1.30*exp(-1.08*delta);
+	float tails = 0.28*exp(-0.54*delta);
+	float glow = density*(core+tails)*(0.58+0.38*veins+0.22*shear+0.38*filaments)*boost;
+	vec3 temperature = mix(vec3(0.65,0.75,1.02),vec3(1.10,0.98,0.85),0.80*exp(-0.61*delta));
 	opacity = density*0.72;
 	depth = max(0.0,r*direction.z) * smoothstep(0.03,0.18,density);
 	return temperature*glow;
@@ -89,8 +95,14 @@ vec4 disc(vec2 ray, vec3 n, float b, float face) {
 	return vec4(near_image + far_image*(1.0-opacity)*0.72,near_depth);
 }
 
+float bloom_radiance(float b, float phi) {
+	float r = orbit_radius(b, phi);
+	float outer = 1.0-smoothstep(2.7,5.8,r);
+	return smoothstep(1.13,1.38,r)*outer*exp(-0.93*max(r-1.32,0.0));
+}
+
 void fragment() {
-	vec2 p = vec2(UV.x-0.5, 0.5-UV.y)*10.0/apparent;
+	vec2 p = vec2(UV.x-0.5, 0.5-UV.y)*14.4/apparent;
 	float b = max(length(p),0.0001);
 	vec2 ray = p/b;
 	vec3 normal = normalize(axis_n);
@@ -107,10 +119,30 @@ void fragment() {
 	float width = sqrt(0.009*0.009 + 0.42*pix*pix);
 	float thin_ring = exp(-pow((b-1.016)/width,2.0))*0.009/width;
 	float edge_on = sqrt(max(0.0,1.0-normal.z*normal.z));
-	vec3 light = images.rgb + vec3(0.9,0.94,1.0)*thin_ring*(0.025+0.10*edge_on);
+	// Local, low-energy lens glare only. It fades into the viewport, and
+	// is absent from the shadow core and outside this black hole's proxy.
+	vec2 vertical = normal.xy/max(length(normal.xy),0.001);
+	float height = abs(dot(p,vertical));
+	float reach = abs(dot(p,vec2(vertical.y,-vertical.x)));
+	float broad_glare = exp(-0.10*b*b)*smoothstep(0.95,1.42,b);
+	float long_glare = exp(-0.15*reach*reach-1.35*height*height)*smoothstep(0.99,1.55,b);
+	float blue_haze = (0.031*broad_glare+0.032*long_glare*edge_on);
+	vec3 light = images.rgb + vec3(0.66,0.78,1.0)*blue_haze;
+	// Approximate an optical spread of hot disk light with nearby samples of
+	// the same path table. A separate low-frequency layer softens sharp
+	// caustics without blurring the stellar field or the application UI.
+	if (b > 0.82 && b < 5.3) {
+		float phi = mod(atan(-max(abs(normal.z),0.042)*(normal.z < 0.0 ? -1.0 : 1.0),dot(normal.xy,ray)),PI);
+		float lobe = (bloom_radiance(b+0.22,phi)+bloom_radiance(max(0.04,b-0.22),phi))
+			+ 0.66*(bloom_radiance(b+0.28,phi+PI)+bloom_radiance(max(0.04,b-0.28),phi+PI));
+		float near_crossing = smoothstep(0.07,0.19,abs(normal.z));
+		float symmetric_fade = mix(0.30,1.0,near_crossing);
+		light += vec3(0.90,0.91,1.0)*0.225*lobe*symmetric_fade*smoothstep(0.82,1.06,b);
+	}
+	light += vec3(0.96,0.96,1.0)*thin_ring*(0.014+0.055*edge_on);
 	float dz = min(images.a*world_radius,length(VERTEX)*0.83);
 	vec4 clip = PROJECTION_MATRIX * vec4(VERTEX + normalize(VIEW)*dz,1.0);
 	DEPTH = clamp(clip.z/clip.w,0.0,1.0);
 	ALBEDO = light;
-	ALPHA = (1.0-smoothstep(4.72,4.98,b));
+	ALPHA = (1.0-smoothstep(5.65,6.98,b));
 }

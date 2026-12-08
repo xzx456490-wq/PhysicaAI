@@ -58,9 +58,9 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 		# A bounded image plane evaluates only this hole's rays, not a
 		# full-screen effect. Disk orientation remains fixed in world space.
 		var patch := QuadMesh.new()
-		patch.size = Vector2.ONE * radius * 10.0
+		patch.size = Vector2.ONE * radius * 14.4
 		disk.mesh = patch
-		disk.custom_aabb = AABB(Vector3.ONE * -5.0 * radius, Vector3.ONE * 10.0 * radius)
+		disk.custom_aabb = AABB(Vector3.ONE * -7.2 * radius, Vector3.ONE * 14.4 * radius)
 		disk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var emission := ShaderMaterial.new()
 		emission.shader = SandboxAccretion
