@@ -24,6 +24,10 @@ var _point_sprites: Dictionary = {}
 var _point_quad: QuadMesh
 var _point_ink: ShaderMaterial
 const ENCOUNTER_MARGIN := 2.15
+# An artistic black-hole disc has no influence on which other bodies should
+# switch to physical units. Give the actual horizon / tide a local lead-in.
+const HOLE_ENCOUNTER_MARGIN := 8.0
+const HOLE_PORTRAIT_LIMIT := 0.40 # world units; does not cap a true horizon
 var sim
 var camera: Camera3D
 var object_root: Node3D
@@ -357,7 +361,17 @@ func _chart_bound(b: Dictionary) -> float:
 			if b.name == "月球": return maxf(physical*EARTH_MOON_DRAW_SCALE,physical*OVERVIEW_PLANET_MAG)
 			if physical > 0.0: return maxf(physical,minf(portrait*3.3,physical*EARTH_MOON_DRAW_SCALE))
 		"star": return maxf(physical,portrait)
+		"black_hole": return physical
 	return maxf(physical,portrait*3.3)
+
+func _hole_near_band(a: Dictionary,b: Dictionary) -> float:
+	# Same exact solver inputs as the readout, but the margin is only for
+	# presentation. In particular, neither tides nor a wide artistic disk
+	# imply a capture. Keep real local partners on one stable physical scale.
+	var contact := Simulation._contact(a,b)
+	var tide := Simulation.tidal_radius_au(a,b)
+	var surface := maxf(float(a.get("physical_radius",0.0)),float(b.get("physical_radius",0.0)))
+	return maxf(contact,maxf(tide,surface))*WORLD_PER_AU*HOLE_ENCOUNTER_MARGIN
 
 func _refresh_encounter_scales() -> void:
 	if sim.mode != "orbit": return
@@ -392,7 +406,9 @@ func _refresh_encounter_scales() -> void:
 			# an optical dust footprint to change another body's scale.
 			if tidal_parcels.has(ua) or tidal_parcels.has(ub): continue
 			var world_band := ENCOUNTER_MARGIN*(bounds[i]+bounds[j])
-			if (i==ids.x and j==ids.y) or (i==ids.y and j==ids.x):
+			if a.get("kind") == "black_hole" or b.get("kind") == "black_hole":
+				world_band = _hole_near_band(a,b)
+			elif (i==ids.x and j==ids.y) or (i==ids.y and j==ids.x):
 				# Normal geocentric local magnification is 24x; at system
 				# scale the unresolved Moon is hidden rather than displaced.
 				# Use that local envelope, not the 920x map symbol.
@@ -453,6 +469,12 @@ func _disc_radius_at(id: int, ids: Vector2i, gallery: float, planet_amount: floa
 	if parcel_draw>0.0: return parcel_draw
 	if _metric_uids.has(int(b.uid)): return physical
 	var wanted := float(b.radius) * 2.0
+	if b.get("kind") == "black_hole":
+		# Bound the *illustrative* shadow and accretion sheet as well, so
+		# removing an erroneous scale lock cannot turn a massive draw-size
+		# edit into an opaque mask over unrelated planets. A large physical
+		# horizon still wins, and the default close portrait is unchanged.
+		wanted = minf(wanted,HOLE_PORTRAIT_LIMIT)
 	if _uses_earth_moon_radius(id, ids):
 		wanted = physical * _display_radius_mix(EARTH_MOON_DRAW_SCALE, OVERVIEW_PLANET_MAG, earth_amount, geometric)
 	elif b.get("kind") == "planet" and physical > 0.0:
