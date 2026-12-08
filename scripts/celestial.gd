@@ -6,6 +6,7 @@ const CoronaShader = preload("res://shaders/corona.gdshader")
 const AtmosphereShader = preload("res://shaders/atmosphere.gdshader")
 const CloudShader = preload("res://shaders/clouds.gdshader")
 const RingShader = preload("res://shaders/rings.gdshader")
+const LunarSurface = preload("res://shaders/lunar_surface.gdshader")
 const SandboxSurface = preload("res://shaders/sandbox_surface.gdshader")
 const SandboxDebris = preload("res://shaders/sandbox_debris.gdshader")
 const SandboxAccretion = preload("res://shaders/sandbox_accretion.gdshader")
@@ -112,6 +113,10 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 		var file: String = {"地球": "earth_day.jpg", "火星": "mars.jpg", "木星": "jupiter.jpg", "土星": "saturn.jpg"}.get(surface_name, "")
 		if file != "":
 			planet.set_shader_parameter("day_map", texture(file))
+		elif surface_name == "月球" and kind == "moon":
+			planet.shader = LunarSurface
+			planet.set_shader_parameter("albedo_map", texture("moon_surface_lroc.webp"))
+			planet.set_shader_parameter("height_map", texture("moon_surface_lola.jpg"))
 		else:
 			planet.shader = SandboxSurface
 			var profile: int = {"金星":1, "天王星":2, "海王星":3, "月球":4}.get(surface_name, 4 if kind == "moon" else 0)
@@ -365,7 +370,7 @@ func update(time: float) -> void:
 			var elapsed: float = maxf(0.0,time-float(debris.hot_since))
 			debris.material.set_shader_parameter("heat",0.95*exp(-0.76*elapsed)*(1.0-smoothstep(2.5,5.0,elapsed)))
 	for m in materials:
-		if m.shader != RingShader:
+		if m.shader != RingShader and m.shader != LunarSurface:
 			m.set_shader_parameter("visual_time", time)
 	for star in star_nodes:
 		if star.has_meta("fill_star"):

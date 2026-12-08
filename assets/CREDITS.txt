@@ -31,3 +31,12 @@ Visualizer: Ernie Wright; scientist: Noah Petro.
 https://svs.gsfc.nasa.gov/4720/
 The badge displays an orthographic illustration with fixed lighting
 derived from that map. It is not a photograph or the simulated lunar phase.
+
+Moon 3D surface: NASA's Scientific Visualization Studio, CGI Moon Kit.
+lroc_color_2k.jpg (2048 × 1024 LROC color, 2025 edition) and
+ldem_3_8bit.jpg (1024 × 512 relative relief from the Lunar Orbiter Laser
+Altimeter). Color is locally encoded as WebP at source dimensions;
+height JPEG is unchanged.
+https://science.nasa.gov/svs/cgi-moon-kit/
+Relief only affects shading and is slightly accentuated. The surface is
+illustrative, not for measuring topographic elevations.

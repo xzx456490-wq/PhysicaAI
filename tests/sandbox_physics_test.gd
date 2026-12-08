@@ -138,9 +138,9 @@ func _initialize() -> void:
 	ck("extreme head-on collision makes six real gravitating fragments within the cap",sim.events.size()==1 and sim.bodies.size()==6 and sim.events[0].fragment_details.size()==6)
 	sim.reset("orbit")
 	var rs := Sim.schwarzschild_radius_au(1e4)
-	sim.bodies = [entity(11,"BH",1e4,0,0,rs,"black_hole"),entity(12,"P",1e-9,2*rs,-100.0,0.1)]
+	sim.bodies = [entity(11,"BH",1e4,0,0,rs,"black_hole"),entity(12,"P",1e-9,2*rs,-100.0,0.0)]
 	sim.step(1e-12)
-	ck("oversized partner/mesh does not falsely trigger BH capture", sim.bodies.size()==2 and sim.events.is_empty(), rs)
+	ck("point probe with oversized display mesh does not falsely trigger BH capture", sim.bodies.size()==2 and sim.events.is_empty(), rs)
 	sim.step(3e-8)
 	ck("falling center crosses horizon, BH remains and grows", sim.step_issue.is_empty() and sim.bodies.size()==1 and sim.bodies[0].uid==11 and sim.events.size()==1 and sim.events[0].type=="capture" and sim.bodies[0].physical_radius == Sim.schwarzschild_radius_au(sim.bodies[0].m), sim.events)
 	sim.reset("orbit")

@@ -18,6 +18,7 @@ var object_root: Node3D
 var trail_node: MeshInstance3D
 var grid_node: MeshInstance3D
 var bodies_visual: Array = []
+const TidalStream = preload("res://scripts/solar_tidal_stream.gd")
 const FragmentAfterglow = preload("res://scripts/solar_fragment_afterglow.gd")
 const ImpactShader = preload("res://shaders/sandbox_impact.gdshader")
 const EjectaGlintsShader = preload("res://shaders/sandbox_ejecta_glints.gdshader")
@@ -351,6 +352,8 @@ func _safe_disc_radius(id: int, ids: Vector2i, wanted: float) -> float:
 func _disc_radius_at(id: int, ids: Vector2i, pair_scale: float, gallery: float, planet_amount: float, earth_amount: float) -> float:
 	var b: Dictionary = sim.bodies[id]
 	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
+	var parcel_draw := float(powder_sources.get(int(b.get("uid",-1)),{}).get("parcel_draw",0.0))
+	if parcel_draw>0.0: return parcel_draw
 	if placement_physical_disc(id, ids): return physical
 	var wanted := float(b.radius) * 2.0
 	if _uses_earth_moon_radius(id, ids):
@@ -901,6 +904,10 @@ func _collect_powder_lineage() -> void:
 			var speed := float(event.get("impact_speed",0.0))*WORLD_PER_AU
 			var physical: float = live[uid].get("physical_radius",0.0)*WORLD_PER_AU
 			powder_sources[uid] = {"id":id,"t":float(event.time),"crossing":maxf(1e-9,physical/maxf(1e-10,speed))}
+			if event.get("cause","")=="tidal_disruption":
+				# Unresolved mass parcels have zero collision radius. A subtle,
+				# progenitor-scale proxy avoids painting two new planet-sized bodies.
+				powder_sources[uid]["parcel_draw"] = maxf(1e-7,2.0*WORLD_PER_AU*float(event.get("progenitor_radius_au",0.0)))
 	# An asteroid without reliable fragment evidence keeps a visible solid mesh.
 	# Old history truncated from a saved file must not reclassify an added asteroid.
 
@@ -1043,7 +1050,7 @@ func impact_demo_view(center_au: Array, width_au: float, heading: float = 0.0) -
 
 func _reset_impacts() -> void:
 	for child in get_children():
-		if child.get_script() in [StellarContact,FragmentAfterglow]:
+		if child.get_script() in [StellarContact,FragmentAfterglow,TidalStream]:
 			child.hide()
 			child.queue_free()
 	for effect in impact_effects:
@@ -1108,6 +1115,9 @@ func _draw_impact(event: Dictionary, now: int) -> void:
 	var id := int(event.event_id)
 	var kind: String = event.type
 	if kind=="fragment":
+		if event.get("cause","")=="tidal_disruption":
+			TidalStream.show_event(self,event,now)
+			return # Never a collision shock or event-horizon capture.
 		FragmentAfterglow.show_event(self,event,now)
 	# Presentation only: no optical layer alters the measured event.
 	if kind=="capture":
@@ -1363,11 +1373,25 @@ func apply_overview_style(amount: float, planet_amount: float, eye: Vector3) -> 
 		var ids := _earth_moon_ids()
 		var pair_scale := _earth_moon_scale(ids)
 		var earth_amount := planet_amount
-		if ids.x >= 0 and ids.x < bodies_visual.size():
-			# Free wheel/pan approach (without selecting a named view): smoothly
-			# leave map scale locally, not when an orbit turns or a frame passes.
-			var range_to_earth := eye.distance_to(bodies_visual[ids.x].position)
-			earth_amount *= smoothstep(0.20, 1.00, range_to_earth)
+		if mini(ids.x,ids.y) >= 0 and maxi(ids.x,ids.y) < bodies_visual.size():
+			var earth: Node3D = bodies_visual[ids.x]
+			var moon: MeshInstance3D = bodies_visual[ids.y]
+			var offset: Vector3 = moon.position-earth.position
+			# When the observer enters the neighborhood, hand off the artistic
+			# overview scale much sooner. Neither target nor bodies are moved.
+			# Relate the handoff to the object's current orbit rather than a
+			# fixed camera radius; bound it if a sandbox edit moves the Moon.
+			var span := offset.length()
+			var inner := clampf(25.0*span,0.18,0.42)
+			var outer := clampf(60.0*span,0.53,0.77)
+			earth_amount *= pow(smoothstep(inner,outer,eye.distance_to(earth.position)),3.5)
+			# Label the real surface near-side toward Earth, with an approximate
+			# fixed north. This material-only orientation approximates tidal lock.
+			var near_side := Vector3(-offset.x,0.0,-offset.z).normalized()
+			if near_side.length_squared()>0.5 and moon.material_override is ShaderMaterial:
+				moon.material_override.set_shader_parameter("near_side",near_side)
+		elif ids.x >= 0 and ids.x < bodies_visual.size():
+			earth_amount *= smoothstep(0.20,1.00,eye.distance_to(bodies_visual[ids.x].position))
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
 			var base: float = bodies_visual[i].get_meta("mesh_radius")
 			var radius := _disc_radius_at(i, ids, pair_scale, amount, planet_amount, earth_amount)

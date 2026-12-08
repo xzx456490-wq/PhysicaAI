@@ -104,7 +104,7 @@ func impact_demo_state() -> Dictionary:
 	demo.rebaseline()
 	return demo.snapshot()
 
-# A comparison experiment, not a scripted collision: one planet begins at rest
+# A comparison experiment, not a scripted collision: one compact point probe begins at rest
 # relative to the hole; the other starts with tangential near-circular speed.
 func black_hole_demo_state() -> Dictionary:
 	var demo = get_script().new()
@@ -113,7 +113,7 @@ func black_hole_demo_state() -> Dictionary:
 	var outer := 1.5
 	var seeds := [
 		["演示黑洞", "black_hole", mass, [0.0,0.0,0.0], [0.0,0.0,0.0], schwarzschild_radius_au(mass), 0.14],
-		["直落行星", "planet", 3.00349e-6, [1.0,0.0,0.0], [0.0,0.0,0.0], 6371.0084/149597870.7, 0.085],
+		["直落质点", "body", 3.00349e-6, [1.0,0.0,0.0], [0.0,0.0,0.0], 0.0, 0.085],
 		["绕行行星", "planet", 3.00349e-6, [0.0,0.0,outer], [sqrt(demo.g_constant*mass/outer),0.0,0.0], 6371.0084/149597870.7, 0.085]]
 	demo.bodies.clear()
 	for seed in seeds:
@@ -165,6 +165,69 @@ static func _contact(a: Dictionary, b: Dictionary) -> float:
 		# Capture of the partner's CENTER, not its exaggerated visual mesh or Roche radius.
 		return (schwarzschild_radius_au(a.m) if x else 0.0) + (schwarzschild_radius_au(b.m) if y else 0.0)
 	return float(a.get("physical_radius", 0.0)) + float(b.get("physical_radius", 0.0))
+
+# Newtonian single-passage estimate for a self-gravitating extended target;
+# no material constants, partial disruption, delay, relativity or accretion prescription.
+# This is NEVER a capture radius. A point parcel has no resolved interior to disrupt.
+static func tidal_radius_au(a: Dictionary, b: Dictionary) -> float:
+	if _bh(a) == _bh(b): return 0.0
+	var hole: Dictionary = a if _bh(a) else b
+	var body_: Dictionary = b if _bh(a) else a
+	var r := float(body_.get("physical_radius", 0.0))
+	if r <= 0.0: return 0.0
+	return r * pow(float(hole.m), 1.0/3.0) / pow(float(body_.m), 1.0/3.0)
+
+# Two Lagrangian mass parcels sample opposite sides of the progenitor along
+# the tidal gradient. Their initial velocity is inherited, not a guessed wind;
+# subsequent stretching, binding and actual horizon crossings are integrated.
+func _disrupt(i: int, j: int, event_time: float) -> void:
+	if bodies.size() >= 64:
+		_halt("潮汐解体需要两个质量团，但现场已达到 64 个天体的上限；已暂停且未吞并，请移除一个无关天体后继续。")
+		return
+	var hole: Dictionary = bodies[i] if _bh(bodies[i]) else bodies[j]
+	var index := j if _bh(bodies[i]) else i
+	var old: Dictionary = bodies[index]
+	var before := snapshot() if capture_collision_frames else {}
+	if capture_collision_frames: before.time = event_time
+	var delta := CollisionTimeline.delta(old.p,hole.p)
+	var dist := sqrt(_dot(delta,delta))
+	var axis := _bisector(delta,[1.0,0.0,0.0])
+	# Do not extrapolate remote sides beyond the hole for deliberately oversized user bodies.
+	var offset := minf(0.8 * float(old.physical_radius),0.4 * dist)
+	if old.m < 2e-300:
+		_halt("潮汐质量团低于可保存的质量精度；已暂停，原天体未被移除。")
+		return
+	for k in 3:
+		if absf(axis[k])>0.0: offset = minf(offset,(1e9-absf(old.p[k]))/absf(axis[k]))
+	if offset <= 0.0 or old.p == add_scaled(old.p,axis,offset):
+		_halt("潮汐质量团的初始间距低于当前位置精度；已暂停，原天体未被移除。")
+		return
+	var parent_id := int(old.get("last_impact_id",0))
+	var generation := int(old.get("impact_generation",0)) + 1 if parent_id > 0 else 0
+	var ids := []
+	var details := []
+	for side in [-1.0,1.0]:
+		var pos: Array = old.p.duplicate()
+		for k in 3: pos[k] += side * offset * axis[k]
+		var id := allocate_uid()
+		var piece := body("潮汐碎流#%d"%id,0.5*float(old.m),pos,old.v,clampf(float(old.radius)*pow(0.5,1.0/3.0),1e-4,10.0))
+		# A parcel represents disrupted material, not another intact little
+		# planet of normal density. Its physical extent is unresolved, and it
+		# still exerts gravity and is captured only by the centre-crossing rule.
+		piece.merge({"uid":id,"kind":"asteroid","physical_radius":0.0,"last_impact_id":_next_event,"impact_generation":generation})
+		if ids.is_empty(): bodies[index]=piece
+		else: bodies.append(piece)
+		ids.append(id)
+		details.append({"uid":id,"mass_solar":piece.m,"radius_au":0.0,"velocity_au_yr":piece.v.duplicate(),"position_au":pos})
+	var record := {"event_id":_next_event,"type":"fragment","cause":"tidal_disruption","time":event_time,
+		"source_uid":hole.uid,"source_name":hole.name,"source_mass_solar":hole.m,
+		"tidal_radius_au":tidal_radius_au(hole,old),"horizon_au":schwarzschild_radius_au(hole.m),
+		"separation_au":dist,"progenitor_radius_au":old.physical_radius,
+		"survivor_uid":ids[0],"removed_uid":old.uid,"survivor":bodies[index].name,"removed":old.name,
+		"mass_after":old.m,"position":old.p.duplicate(),"contact_position":old.p.duplicate(),
+		"contact_normal":axis,"fragment_uids":ids,"fragment_details":details,
+		"parent_event_ids":[parent_id] if parent_id>0 else [],"generation":generation}
+	_remember_event(record,before,event_time)
 
 static func _dot(a: Array, b: Array) -> float:
 	return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
@@ -263,6 +326,9 @@ func _merge(i: int, j: int, event_time: float) -> void:
 	elif not capture and surplus > 0.0:
 		record["fragment_suppressed"] = "邻近天体或数值边界限制碎片排布；以吸积近似保留质量和线动量"
 	record["measurement"] = CollisionTimeline.after_contact(measurement,bodies,a,g_constant,softening)
+	_remember_event(record,contact_before,event_time)
+
+func _remember_event(record: Dictionary, contact_before: Dictionary, event_time: float) -> void:
 	events.append(record)
 	_next_event += 1
 	if events.size() > EVENT_LIMIT:
@@ -374,6 +440,8 @@ func _valid_orbit_state() -> bool:
 # Capping by both r/v and sqrt(r³/GM) resolves fast fly-bys, not just circular orbits.
 func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 	var h := minf(remaining, 0.002)
+	var tidal_pair := Vector2i(-1,-1)
+	var deepest := -1.0
 	for i in bodies.size():
 		var a: Dictionary = bodies[i]
 		for j in range(i + 1, bodies.size()):
@@ -387,7 +455,16 @@ func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 				if contact > 0.0 and r2 <= contact * contact:
 					_merge(i, j, time)
 					return -1.0 # Rescan: topology changed at the current time.
-				if contact > 0.0 and r2 < 4.0 * (contact * contact + softening * softening):
+				var tide := tidal_radius_au(a,b)
+				if tide > contact and r2 <= tide*tide:
+					# Initial conditions may overlap several tidal zones. Honour any
+					# actual material/horizon contact first, then strongest penetration.
+					var penetration := tide*tide / maxf(r2,1e-300)
+					if penetration > deepest:
+						deepest = penetration
+						tidal_pair = Vector2i(i,j)
+				var boundary := maxf(contact,tide)
+				if boundary > 0.0 and r2 < 4.0 * (boundary * boundary + softening * softening):
 					near_pairs.append(Vector2i(i, j))
 			var eff2 := r2 + softening * softening
 			var local_period := sqrt(eff2 * sqrt(eff2) / (g_constant * (a.m + b.m)))
@@ -398,6 +475,9 @@ func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 			var vv := vx * vx + vy * vy + vz * vz
 			if vv > 0.0:
 				h = minf(h, 0.12 * sqrt(eff2 / vv))
+	if tidal_pair.x >= 0:
+		_disrupt(tidal_pair.x,tidal_pair.y,time)
+		return -1.0
 	return h
 
 func _step_orbit(dt: float) -> void:
@@ -421,6 +501,7 @@ func _step_orbit(dt: float) -> void:
 		var near_pairs: Array = []
 		var h := _orbital_slice(remaining, near_pairs)
 		if h < 0.0:
+			if not step_issue.is_empty(): return
 			continue
 		if not is_finite(h) or h <= 0.0 or time + h == time:
 			_halt("近遇步长低于当前时间精度；已暂停。可撤销、调低倍率或移开天体。")
@@ -443,10 +524,13 @@ func _step_orbit(dt: float) -> void:
 		var earliest := 1.0
 		var pair_i := -1
 		var pair_j := -1
+		var tidal_first := false
 		for pair in near_pairs:
 			var i: int = pair.x
 			var j: int = pair.y
-			var r := _contact(bodies[i], bodies[j])
+			var material := _contact(bodies[i],bodies[j])
+			var tide := tidal_radius_au(bodies[i],bodies[j])
+			var r := maxf(material,tide)
 			if r <= 0.0: continue
 			var aa := 0.0
 			var bb := 0.0
@@ -465,15 +549,18 @@ func _step_orbit(dt: float) -> void:
 				earliest = frac
 				pair_i = i
 				pair_j = j
+				tidal_first = tide > material
 		if pair_i >= 0:
 			for i in bodies.size():
 				for k in 3:
 					bodies[i].p[k] = lerpf(old_p[i][k], bodies[i].p[k], earliest)
 					bodies[i].v[k] = lerpf(old_v[i][k], bodies[i].v[k], earliest)
 			h *= earliest
-			_merge(pair_i, pair_j, time + h)
+			if tidal_first: _disrupt(pair_i, pair_j, time + h)
+			else: _merge(pair_i, pair_j, time + h)
 		time += h
 		remaining -= h
+		if not step_issue.is_empty(): return
 	if remaining > 0.0:
 		_halt("近遇或请求时间跨度超过子步预算；保留已实际计算的时间并暂停，请降低时间倍率或调整初态。")
 
@@ -643,7 +730,7 @@ func restore(data: Dictionary) -> void:
 	softening = 1e-9 if mode == "orbit" else 0.0001
 	events = data.get("events", []).duplicate(true)
 	for event in events:
-		for key in ["event_id","survivor_uid","removed_uid","generation"]:
+		for key in ["event_id","survivor_uid","removed_uid","source_uid","generation"]:
 			if event.has(key): event[key] = int(event[key])
 		for key in ["parent_event_ids","fragment_uids"]:
 			if event.has(key): event[key] = event[key].map(func(id): return int(id))

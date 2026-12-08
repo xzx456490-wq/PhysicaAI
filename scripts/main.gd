@@ -715,7 +715,7 @@ func local_command(text: String) -> void:
 			if parts.size() == 2 and parts[1] == "确认":
 				start_impact_demo(true)
 			else:
-				log_message("黑洞演示", "一颗行星从静止直落，另一颗带切向速度绕行。输入 /黑洞演示 确认 才替换现场；/撤销 可恢复。不改磁盘存档。")
+				log_message("黑洞演示", "一个未解析内部结构的质点从静止直落，一颗普通行星带切向速度绕行。输入 /黑洞演示 确认 才替换现场；/撤销 可恢复。不改磁盘存档。")
 		"/撞击演示":
 			if not solar_only: return
 			if parts.size() == 2 and parts[1] == "确认":
@@ -853,7 +853,7 @@ func start_impact_demo(black_hole := false) -> void:
 	if not lab.impact_demo_view([center.x, center.y, center.z], width, 0.25): lab.overview()
 	commit_undo(before)
 	if black_hole:
-		log_message(title,"10 太阳质量的黑洞。直落行星从 1 AU 处静止释放，绕行行星从 1.5 AU 处获得切向速度；此后完全由积分决定。/黑洞状态 查询真实中心距与视界，/撤销 返回原现场。仅为牛顿引力与中心捕获近似。")
+		log_message(title,"10 太阳质量的黑洞。直落质点从 1 AU 处静止释放（仅测试中心跨越视界，不是完整地球），绕行行星从 1.5 AU 处获得切向速度；此后完全由积分决定。/黑洞状态 查询真实中心距与视界，/撤销 返回原现场。普通有限半径天体还会发生近似潮汐解体，碎流不等于已吞入。")
 		return
 	log_message("撞击演示", "已开始三颗假想天体的演示（%s× 慢动作），不是现实天体或实际天文预测。爆闪、喷流和余光是画面表现；只有数值积分中的碎片撞上下一目标，才会产生继发事件。Esc 收起聊天可完整看画面，/撤销 返回演示前的现场。" % solar_scalar(sim.time_scale))
 
@@ -881,10 +881,14 @@ func show_black_hole_status(label: String) -> void:
 	if not closest.is_empty():
 		var limit := rs + (Simulation.schwarzschild_radius_au(closest.m) if closest.kind == "black_hole" else 0.0)
 		lines.append("距它最近的是%s：中心距 %s AU，约为捕获阈值的 %s 倍。"%[closest.name,solar_scalar(r),solar_scalar(r/limit)])
+		var tide := Simulation.tidal_radius_au(hole,closest)
+		if tide>rs: lines.append("该天体的估计潮汐解体半径 %s AU；进入可碎裂，不等于捕获。"%solar_scalar(tide))
 	var captures := 0
+	var disruptions := 0
 	for e in sim.events:
+		if e.get("cause")=="tidal_disruption" and int(e.get("source_uid",-1))==int(hole.uid): disruptions+=1
 		if e.type == "capture" and e.survivor_uid == hole.uid: captures += 1
-	lines.append("现存最近 %d 条事件中，这个黑洞有 %d 次捕获。%s"%[sim.events.size(),captures,"当前碰撞/捕获已关闭。" if sim.collision_mode!="merge" else ("当前已暂停。" if sim.paused else "在轨不等于必然坠入。")])
+	lines.append("现存最近 %d 条事件中，这个黑洞有 %d 次捕获、%d 次潮汐解体。%s"%[sim.events.size(),captures,disruptions,"当前碰撞/捕获已关闭。" if sim.collision_mode!="merge" else ("当前已暂停。" if sim.paused else "在轨不等于必然坠入。")])
 	log_message("黑洞状态","\n".join(lines))
 
 func show_earth_moon_view() -> void:
@@ -1050,6 +1054,8 @@ func reset_solar_notices() -> void:
 	last_solar_step_issue = sim.step_issue
 
 func solar_impact_line(event: Dictionary) -> String:
+	if event.get("cause")=="tidal_disruption":
+		return "#%d · %s 被 %s 潮汐撕裂，生成两个有质量的碎流团；没有把原体质量直接算作吞入。"%[int(event.event_id),event.removed,event.source_name]
 	var note: String = {"capture": "%s 捕获 %s", "fragment": "%s 与 %s 碰撞并碎裂", "merge": "%s 与 %s 碰撞并合并"}.get(event.type, "%s 与 %s 发生接触")
 	var parents := PackedStringArray()
 	for id in event.get("parent_event_ids", []): parents.append("#%d" % int(id))

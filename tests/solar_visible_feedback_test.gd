@@ -71,7 +71,7 @@ func black_hole() -> void:
 	await shot("capture_before_demo")
 	integrate(1440, 1.0/120.0)
 	var e: Dictionary = app.sim.events[0] if app.sim.events.size()==1 else {}
-	ck(e.get("type")=="capture" and e.get("removed")=="直落行星" and app.sim.bodies.size()==2 and app.sim.bodies[-1].name=="绕行行星", "live black-hole capture, tangential companion survives", e.get("time",0.0))
+	ck(e.get("type")=="capture" and e.get("removed")=="直落质点" and app.sim.bodies.size()==2 and app.sim.bodies[-1].name=="绕行行星", "live black-hole capture, tangential companion survives", e.get("time",0.0))
 	var fx := named("CaptureInfall*")
 	ck(fx.is_empty() == baseline, "new event creates non-history capture feedback", fx.size())
 	var frozen: Dictionary = app.sim.snapshot()
@@ -99,7 +99,7 @@ func black_hole() -> void:
 
 	var rs := Sim.schwarzschild_radius_au(10.0)
 	install([body("黑洞", 1, "black_hole", 10., rs, [0.,0.,0.], [0.,0.,0.]),
-		body("擦过体",2,"planet",3e-6,6371.0084/149597870.7,[-0.001,60*rs,0.],[9000.,0.,0.]) ])
+		body("擦过质点",2,"body",3e-6,0.0,[-0.001,60*rs,0.],[9000.,0.,0.]) ])
 	aim(0,0.63,0.13)
 	integrate(1,3e-7/app.SOLAR_YEARS_PER_SECOND)
 	ck(app.sim.events.is_empty() and app.sim.bodies.size()==2 and named("CaptureInfall*").is_empty(), "fast pass through displayed disk extent must not show a capture")
