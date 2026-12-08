@@ -84,6 +84,9 @@ var visual_time: float = 0.0
 var earth_locator: MeshInstance3D
 var locator_ink: StandardMaterial3D
 var trail_material: ShaderMaterial
+# Mirrors the validated 64-body scene limit in storage.gd / tool_router.gd.
+const TRAIL_SOURCE_SLOTS := 64
+var _compressed_trail_stars := PackedVector4Array()
 var overview_sky: ShaderMaterial
 var shown_overview_amount := 0.0
 var start_overview_amount := 0.0
@@ -897,6 +900,7 @@ func make_stars() -> void:
 	add_child(node)
 
 func clear_objects() -> void:
+	_set_compressed_trail_stars(PackedVector4Array())
 	cancel_solar_edit()
 	orbit_vector.clear()
 	_last_placed_uid = -1
@@ -1535,6 +1539,7 @@ func ribbon_mesh(lines: Array, colors: Array) -> ArrayMesh:
 	var vertices = PackedVector3Array()
 	var normals = PackedVector3Array()
 	var uvs = PackedVector2Array()
+	var owners := PackedVector2Array()
 	var vertex_colors = PackedColorArray()
 	var indices = PackedInt32Array()
 	var body_history: bool = is_same(lines,paths) and sim != null and sim.mode in ["orbit","three_body"]
@@ -1545,6 +1550,11 @@ func ribbon_mesh(lines: Array, colors: Array) -> ArrayMesh:
 		var points: Array = lines[i]
 		if points.size() < 2: continue
 		var offset: int = vertices.size()
+		# These are the UID-reconciled history slots in _sync_body_nodes.
+		# Arbitrary diagnostic ribbons and other bodies must not acquire a
+		# star's visual clipping rule merely by crossing it on screen.
+		var source_star: bool = body_history and sim.mode=="orbit" and i < mini(TRAIL_SOURCE_SLOTS,sim.bodies.size()) and str(sim.bodies[i].get("kind",""))=="star"
+		var owner := Vector2(float(i+1),0.0) if source_star else Vector2.ZERO
 		var starts := PackedByteArray()
 		if body_history and sim.mode=="orbit" and i<_solar_path_starts.size(): starts = _solar_path_starts[i]
 		var aligned := starts.size()==points.size()
@@ -1559,6 +1569,7 @@ func ribbon_mesh(lines: Array, colors: Array) -> ArrayMesh:
 				vertices.append(points[j])
 				normals.append(tangent.normalized())
 				uvs.append(Vector2(side, float(j) / points.size()))
+				owners.append(owner)
 				vertex_colors.append(c)
 			if has_after:
 				var base: int = offset + j * 2
@@ -1570,6 +1581,7 @@ func ribbon_mesh(lines: Array, colors: Array) -> ArrayMesh:
 	arrays[Mesh.ARRAY_VERTEX] = vertices
 	arrays[Mesh.ARRAY_NORMAL] = normals
 	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_TEX_UV2] = owners
 	arrays[Mesh.ARRAY_COLOR] = vertex_colors
 	arrays[Mesh.ARRAY_INDEX] = indices
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
@@ -1700,9 +1712,14 @@ func _update_encounter_optical_depth(eye: Vector3, view_back: Vector3) -> void:
 			var physical_h := float(sim.bodies[h].get("physical_radius",0.0))*WORLD_PER_AU
 			factors[i] = minf(float(factors.get(i,1.0)),maxf(physical_s/rs,f))
 			factors[h] = minf(float(factors.get(h,1.0)),maxf(physical_h/rh,f))
+	var own_shells := PackedVector4Array()
 	for i in stars + holes:
 		var node: MeshInstance3D = bodies_visual[i]
 		var f := float(factors.get(i,1.0))
+		if f < 1.0 and i < TRAIL_SOURCE_SLOTS and sim.bodies[i].get("kind") == "star":
+			if own_shells.is_empty(): own_shells.resize(TRAIL_SOURCE_SLOTS)
+			var p := node.global_position
+			own_shells[i] = Vector4(p.x,p.y,p.z,visual_radius(i))
 		if is_equal_approx(float(node.get_meta("optical_depth_factor",1.0)),f): continue
 		node.set_meta("optical_depth_factor",f)
 		var solid := node.material_override as ShaderMaterial
@@ -1711,6 +1728,20 @@ func _update_encounter_optical_depth(eye: Vector3, view_back: Vector3) -> void:
 		if disk != null:
 			var gas := disk.material_override as ShaderMaterial
 			if gas != null: gas.set_shader_parameter("optical_depth_factor",f)
+	_set_compressed_trail_stars(own_shells)
+
+func _set_compressed_trail_stars(shells: PackedVector4Array) -> void:
+	if _compressed_trail_stars == shells: return
+	_compressed_trail_stars = shells
+	# A zero radius disables a slot. Clear stale owners after a reset, a
+	# topology change, or when an encounter stops compressing a photosphere.
+	if trail_material == null: return
+	if shells.is_empty():
+		var empty := PackedVector4Array()
+		empty.resize(TRAIL_SOURCE_SLOTS)
+		trail_material.set_shader_parameter("source_star_spheres",empty)
+	else:
+		trail_material.set_shader_parameter("source_star_spheres",shells)
 
 # The ordinary far chart has no lunar substitute. Fade a distant Moon by
 # VIEW scale only, never because the real Earth–Moon spacing changed.
