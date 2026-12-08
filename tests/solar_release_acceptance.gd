@@ -1,0 +1,144 @@
+extends SceneTree
+## Called by solar_release_fixture.py in a fresh run directory. Never open real user data.
+var app
+var checks: Array = []
+var failed := 0
+var phase := ""
+var port := 0
+var baseline := false
+var out := ""
+
+func _initialize(): call_deferred("run")
+func ck(label: String, ok: bool) -> void:
+	checks.append({"test":label,"ok":ok})
+	print(("PASS " if ok else "FAIL ")+label)
+	if not ok: failed += 1
+
+func chat(line: String):
+	app.prompt_box.grab_focus()
+	app.prompt_box.edit()
+	app.prompt_box.text = line
+	for state in [true,false]:
+		var e := InputEventKey.new()
+		e.pressed = state
+		e.keycode = KEY_ENTER
+		e.physical_keycode = KEY_ENTER
+		root.push_input(e,true)
+
+func capture_native(label:String):
+	if DisplayServer.get_name()=="headless": return
+	for i in 4: await RenderingServer.frame_post_draw
+	var pic:Image=root.get_texture().get_image()
+	ck("native stage: "+label,pic!=null and pic.save_png(out.path_join(label+".png"))==OK)
+
+func first():
+	var ids := {}
+	for b in app.sim.bodies: ids[b.name]=b.uid
+	ck("cold launch: ten catalog bodies, solar overview, no account needed",ids.size()==10 and ids.has("太阳") and ids.has("月球") and app.lab.overview_composed and app.ai.endpoint.is_empty() and not app.ai.busy)
+	ck("gear and entry share the bottom composer",app.chat_panel.is_ancestor_of(app.settings_button) and app.chat_panel.is_ancestor_of(app.prompt_box) and app.chat_panel.global_position.y > app.size.y*0.5)
+	chat("/暂停")
+	ck("physical Enter pauses simulation",app.sim.paused)
+	app.prompt_box.release_focus(); app.transcript.hide()
+	var before:Dictionary=app.sim.snapshot()
+	var distance:float=app.lab.distance
+	var point := Vector2(root.size)*Vector2(0.3,0.32)
+	var pinch:=InputEventMagnifyGesture.new()
+	pinch.position=point;pinch.factor=1.18
+	root.push_input(pinch,true)
+	ck("magnify gesture zooms without changing physics",app.lab.distance < distance and app.sim.snapshot()==before)
+	var pivot:Vector3=app.lab.target
+	var pan:=InputEventPanGesture.new()
+	pan.position=point;pan.delta=Vector2(2.0,-1.0)
+	root.push_input(pan,true)
+	ck("pan gesture moves pivot, not a planet",app.lab.target.distance_to(pivot)>0.0001 and app.sim.snapshot()==before)
+	if not baseline:
+		chat("/同框 太阳 地球");chat("/跳过")
+		ck("two-body framing through bottom chat",app.lab.get("pair_mode")=="frame" and app.lab.get("pair_uids")==Vector2i(int(ids["太阳"]),int(ids["地球"])))
+		chat("/瞄准 地球 月球");chat("/跳过")
+		ck("aim follows named origin and target",app.lab.get("pair_mode")=="aim" and app.lab.get("pair_uids")==Vector2i(int(ids["地球"]),int(ids["月球"])))
+		if app.sim.snapshot()!=before: ck("pair controls preserve model",false)
+	app.settings_button.pressed.emit()
+	app.settings_endpoint.text="http://127.0.0.1:%d/v1/chat/completions" % port
+	app.settings_model.text="offline-contract"
+	app.settings_key.text=""
+	app.settings_save.pressed.emit()
+	ck("inline settings persist loopback host without sending request",not app.ai.busy and app.ai.rounds==0 and app.ai.api_key.is_empty() and app.settings_form==null)
+	var undo_before:int=app.undo_stack.size()
+	chat("把太阳缩成原体积的十分之一，先别执行，让我看看一年后地球会怎样。" if not baseline else "读取目前实验的天体数据。")
+	var deadline:=Time.get_ticks_msec()+75000
+	while app.ai.busy and Time.get_ticks_msec()<deadline: await process_frame
+	ck("localhost tool loop finished two rounds; one forbidden write when previewing",not app.ai.busy and app.ai.call_count==(1 if baseline else 2) and app.ai.rounds==2)
+	ck("HTTP tool completion does not write the scene",app.sim.snapshot()==before and undo_before==app.undo_stack.size())
+	if not baseline:
+		var draft=app.get("sandbox_draft")
+		ck("model proposal visible in the app and awaits human",draft is Dictionary and not draft.is_empty())
+		if draft is Dictionary and not draft.is_empty():
+			await capture_native("comparison")
+			chat("/确认方案")
+			ck("human confirmation applies the edit at unchanged live epoch",absf(app.sim.bodies[0].m-0.1)<1e-9 and absf(app.sim.time-float(before.time))<1e-9 and app.undo_stack.size()==undo_before+1)
+			chat("/撤销")
+			ck("one undo restores the whole pre-proposal physical snapshot",app.sim.snapshot()==before)
+	chat("/添加 恒星 验收星")
+	chat("/保存 releaseSmoke")
+	ck("saved a distinct eleven-body scene",app.sim.bodies.size()==11 and FileAccess.file_exists(out.path_join("experiments/releaseSmoke.json")))
+	chat("/移除 验收星")
+	ck("live state differs from saved state",app.sim.bodies.size()==10)
+	if not baseline:
+		chat("/撞击演示 确认")
+		app.set_physics_process(false)
+		app.sim.paused=false
+		for i in 900:
+			if app.sim.events.size() >= 2: break
+			app._physics_process(0.0004)
+		ck("simulated impacts emitted primary and subsequent events",app.sim.events.size() >= 2)
+		if app.sim.events.size() >= 2:
+			chat("/暂停")
+			var live:Dictionary=app.sim.snapshot()
+			var event_id:int=app.sim.events[0].event_id
+			chat("/碰撞时间线"); chat("/碰撞详情 %d"%event_id)
+			await capture_native("impact-detail")
+			chat("/回看 %d 前"%event_id)
+			ck("history enters paused snapshot, no invented rewind",app.get("replay_source")!=null and app.sim.paused and app.sim.time < float(live.time))
+			chat("/返回现场")
+			ck("leaving history restores exact live scene",app.get("replay_source")==null and app.sim.snapshot()==live)
+	chat("/总览");chat("/跳过");app.transcript.hide()
+
+func restart():
+	ck("fresh process reloads endpoint/model but no secret",app.ai.endpoint=="http://127.0.0.1:%d/v1/chat/completions"%port and app.ai.model=="offline-contract" and app.ai.api_key.is_empty() and not app.ai.busy)
+	chat("/载入 releaseSmoke")
+	var labels: Array=[]
+	for b in app.sim.bodies: labels.append(b.name)
+	ck("fresh process loads saved body identity, count and pause state",labels.has("验收星") and labels.size()==11 and app.sim.paused)
+
+func run():
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--qa-port="): port=int(a.get_slice("=",1))
+		if a.begins_with("--qa-phase="): phase=a.get_slice("=",1)
+		if a.begins_with("--data-dir="): out=a.trim_prefix("--data-dir=")
+		baseline=baseline or a=="--qa-baseline"
+	if not phase in ["first","restart"] or port<=0 or out.is_empty() or not out.is_absolute_path() or not out.get_file().begins_with("physica-smoke-"):
+		push_error("Use tests/solar_release_fixture.py with a fresh isolated directory.")
+		quit(2);return
+	app=load("res://main.tscn").instantiate();root.add_child(app)
+	await process_frame
+	if phase=="first": await first()
+	else: restart()
+	var result:Dictionary={"os":OS.get_name(),"arch":Engine.get_architecture_name(),"version":Engine.get_version_info().string,"display":DisplayServer.get_name(),"phase":phase,"baseline":baseline}
+	if DisplayServer.get_name()!="headless":
+		app.transcript.hide();app.prompt_box.release_focus()
+		var driver:=RenderingServer.get_current_rendering_driver_name()
+		var method:=RenderingServer.get_current_rendering_method()
+		ck("native release renderer: Forward+ (Metal required on macOS)",method=="forward_plus" and (driver=="metal" if OS.get_name()=="macOS" else driver in ["vulkan","d3d12"]))
+		for i in 4: await RenderingServer.frame_post_draw
+		var start:=Time.get_ticks_usec()
+		for i in 16: await RenderingServer.frame_post_draw
+		var elapsed:float=(Time.get_ticks_usec()-start)/1e6
+		var pic:Image=root.get_texture().get_image()
+		ck("capture real native window",pic!=null and pic.save_png(out.path_join(phase+".png"))==OK)
+		result.merge({"driver":driver,"renderer":method,"adapter":RenderingServer.get_video_adapter_name(),"drawn":16,"seconds":elapsed,"drawn_fps":16.0/elapsed,"resolution":str(root.size)})
+	result["checks"]=checks;result["failures"]=failed
+	var f=FileAccess.open(out.path_join(phase+".json"),FileAccess.WRITE)
+	if f==null: quit(1); return
+	f.store_string(JSON.stringify(result,"  "));f.close()
+	print("DONE "+phase)
+	quit(1 if failed>0 else 0)

@@ -23,10 +23,11 @@ def main():
  commands={
   'import':['--headless','--editor','--import'],
   'test':['--headless','--script','tests/core_tests.gd','--','--data-dir=res://records/test-user'],
+  'chart-test':['--headless','--script','tests/chart_axis_test.gd'],
   'run':[],
   'desktop-test':['--','--desktop-smoke','--data-dir=res://records/desktop-user'],
   'visual-test':['--','--visual-test','--data-dir=res://records/visual-user'],
  }
- if action not in commands:raise SystemExit('Use import, test, api-test, run, desktop-test or visual-test.')
+ if action not in commands:raise SystemExit('Use import, test, chart-test, api-test, run, desktop-test or visual-test.')
  subprocess.run([engine,'--path',str(ROOT),*commands[action],*sys.argv[2:]],check=True,cwd=ROOT)
 if __name__=='__main__':main()

@@ -6,10 +6,48 @@ static func write_json(path: String, data: Dictionary) -> Error:
 	var file = FileAccess.open(path + ".tmp", FileAccess.WRITE)
 	if file == null:
 		return FileAccess.get_open_error()
-	file.store_string(JSON.stringify(data, "\t", true, true))
+	file.store_string(exponent_for_small_numbers(JSON.stringify(data, "\t", true, true)))
 	file.flush()
 	file.close()
 	return DirAccess.rename_absolute(path + ".tmp", path)
+
+# Godot 4.5 writes some tiny scalars in fixed notation, then its own parser
+# retains only the first ~17 decimal places. Scientific notation retains the
+# actual significand. Rewrite number tokens outside JSON strings only.
+static func exponent_for_small_numbers(document: String) -> String:
+	var chunks := PackedStringArray()
+	var inside := false
+	var escaped := false
+	var begin := 0
+	var i := 0
+	while i < document.length():
+		var ch := document.unicode_at(i)
+		if inside:
+			if escaped: escaped = false
+			elif ch == 92: escaped = true # backslash
+			elif ch == 34: inside = false
+		elif ch == 34:
+			inside = true
+		elif ch == 48 and i + 2 < document.length() and document.unicode_at(i + 1) == 46:
+			var before := document.unicode_at(i - 1) if i > 0 else 32
+			if not (before >= 48 and before <= 57):
+				var first := i + 2
+				while first < document.length() and document.unicode_at(first) == 48: first += 1
+				if first >= i + 9 and first < document.length() and document.unicode_at(first) >= 49 and document.unicode_at(first) <= 57:
+					var tail := first + 1
+					while tail < document.length() and document.unicode_at(tail) >= 48 and document.unicode_at(tail) <= 57: tail += 1
+					if tail == document.length() or document.unicode_at(tail) not in [69, 101]:
+						chunks.append(document.substr(begin, i - begin))
+						chunks.append(document.substr(first, 1))
+						if tail > first + 1: chunks.append("." + document.substr(first + 1, tail - first - 1))
+						chunks.append("e-" + str(first - i - 1))
+						begin = tail
+						i = tail
+						continue
+		i += 1
+	if begin == 0: return document
+	chunks.append(document.substr(begin))
+	return "".join(chunks)
 
 static func read_experiment(path: String) -> Dictionary:
 	if not FileAccess.file_exists(path):
@@ -36,6 +74,9 @@ static func validate(d) -> String:
 	if d.schema != 1 or not d.mode is String or not d.mode in Simulation.MODES:
 		return "存档版本/实验类型无效"
 	var ranges = {"time": [0, 1e9], "baseline_time": [0, 1e9], "gravity": [0, 30], "g_constant": [0.01, 100], "sigma": [0.1, 30], "rho": [1, 60], "beta": [0.1, 8], "time_scale": [0.1, 4], "samples": [0, 1e12], "initial_energy": [-1e20, 1e20], "baseline_energy": [-1e20, 1e20]}
+	if d.mode == "orbit":
+		ranges.initial_energy = [-1e80, 1e80]
+		ranges.baseline_energy = [-1e80, 1e80]
 	for key in ranges:
 		if not Router.number(d[key], ranges[key][0], ranges[key][1]):
 			return "存档数值超限: " + key
@@ -43,9 +84,31 @@ static func validate(d) -> String:
 		return "存档对象数量/暂停标志无效"
 	if d.mode in ["orbit", "three_body"] and d.bodies.is_empty():
 		return "天体存档不能为空"
+	if not d.get("collision_mode", "merge") in ["merge", "ignore"] or not d.get("step_issue", "") is String or d.get("step_issue", "").length() > 512:
+		return "碰撞或积分状态无效"
+	for key in ["next_uid", "next_event"]:
+		if d.has(key) and (not Router.number(d[key], 0 if key == "next_uid" else 1, 2e12) or d[key] != floor(d[key])):
+			return "存档标识计数无效"
+	var seen := {}
 	for b in d.bodies:
-		if not b is Dictionary or not b.get("name") is String or b.name.length() > 100 or not Router.number(b.get("m"), 1e-9, 100) or not Router.number(b.get("radius"), 0.02, 2) or not Router.vector_ok(b.get("p"), 1e9) or not Router.vector_ok(b.get("v"), 1e9):
+		if not b is Dictionary or not b.get("name") is String or b.name.length() > 100 or not Router.number(b.get("m"), 1e-300 if d.mode == "orbit" else 1e-9, 1e15 if d.mode == "orbit" else 100.0) or not Router.number(b.get("radius"), 1e-4 if d.mode == "orbit" else 0.02, 10.0 if d.mode == "orbit" else 2.0) or not Router.vector_ok(b.get("p"), 1e9) or not Router.vector_ok(b.get("v"), 1e9):
 			return "天体数据无效"
+		if b.has("uid"):
+			if not Router.number(b.uid, 0, 1e12) or b.uid != floor(b.uid) or seen.has(int(b.uid)):
+				return "天体唯一标识重复或无效"
+			seen[int(b.uid)] = true
+		if b.has("kind") and not b.kind in Simulation.KINDS:
+			return "天体类别无效"
+		if b.has("physical_radius") and not Router.number(b.physical_radius, 0, 1e9):
+			return "物理半径无效"
+		# Simulator restore always derives the horizon from mass. Keeping the redundant
+		# radius field backward compatible permits Godot JSON to round very small AU values.
+		if b.get("kind") == "black_hole" and b.has("physical_radius"):
+			var derived := Simulation.schwarzschild_radius_au(b.m)
+			if absf(b.physical_radius - derived) > maxf(2e-17, 1e-8 * derived):
+				return "黑洞视界半径与质量不一致"
+	var impact_error := validate_impacts(d)
+	if not impact_error.is_empty(): return impact_error
 	for key in ["chaos", "pendulum"]:
 		if not d[key] is Array or d[key].size() != 2:
 			return "混沌状态必须有两组"
@@ -70,11 +133,134 @@ static func validate(d) -> String:
 		if not row is Dictionary:
 			return "历史样本格式错误"
 		for key in ["time", "energy", "speed", "distance", "signal"]:
-			if not Router.number(row.get(key), -1e20, 1e20):
+			if not Router.number(row.get(key), -1e80 if d.mode == "orbit" else -1e20, 1e80 if d.mode == "orbit" else 1e20):
 				return "历史样本数值无效"
 		if row.time < previous or row.time > d.time + 0.001:
 			return "历史样本时间顺序错误"
 		previous = row.time
+	return ""
+
+const MAX_SAVED_ID := 1_000_000_000_000
+const MAX_IMPACT_GENERATION := MAX_SAVED_ID - 1
+# Accept two or more remnants, up to the six resolved pieces of the model.
+# Each piece is bounded & matched to a real, unique output ID below.
+const MAX_SAVED_FRAGMENTS := 6
+
+static func integer_in(value, minimum: int, maximum: int) -> bool:
+	return Router.number(value, minimum, maximum) and float(value) == floor(float(value))
+
+static func direction_ok(value) -> bool:
+	if not Router.vector_ok(value, 1.000001): return false
+	var square := float(value[0]) * float(value[0]) + float(value[1]) * float(value[1]) + float(value[2]) * float(value[2])
+	return square == 0.0 or absf(square - 1.0) <= 1e-5
+
+static func impact_outputs(event: Dictionary) -> Array:
+	return event.get("fragment_uids", [event.survivor_uid]).map(func(id): return int(id))
+
+static func validate_impacts(d: Dictionary) -> String:
+	var saved_events = d.get("events", [])
+	if not saved_events is Array or saved_events.size() > Simulation.EVENT_LIMIT:
+		return "碰撞事件数量无效"
+	var retained: Dictionary = {}
+	var last_event := 0
+	var first_event := 0
+	var prior_time := -1.0
+	for e in saved_events:
+		if not e is Dictionary or not e.get("type") in ["merge", "capture", "fragment"] or not Router.number(e.get("time"), 0, d.time + 1e-10) or not Router.number(e.get("mass_after"), 1e-300, 1e15):
+			return "碰撞事件数据无效"
+		if not integer_in(e.get("event_id"), 1, MAX_SAVED_ID) or int(e.event_id) <= last_event or float(e.time) + 1e-10 < prior_time:
+			return "碰撞事件序号或时间顺序无效"
+		var eid := int(e.event_id)
+		last_event = eid
+		prior_time = float(e.time)
+		if first_event == 0: first_event = eid
+		for key in ["survivor_uid", "removed_uid"]:
+			if not integer_in(e.get(key), 0, MAX_SAVED_ID): return "碰撞事件标识无效"
+		if int(e.survivor_uid) == int(e.removed_uid): return "同一天体不能同时保留和移除"
+		for key in ["survivor", "removed"]:
+			if not e.get(key) is String or e[key].length() > 100: return "碰撞事件名称无效"
+		for key in ["position", "contact_position"]:
+			if e.has(key) and not Router.vector_ok(e[key], 1e9): return "碰撞位置无效"
+		for key in ["impact_direction", "contact_normal"]:
+			if e.has(key) and not direction_ok(e[key]): return "碰撞方向必须是单位或零向量"
+		for key in ["impact_energy", "impact_speed", "binding_estimate", "coupled_energy"]:
+			if e.has(key) and not Router.number(e[key], 0.0, 1e80): return "碰撞诊断无效"
+		for key in ["incidence", "projectile_mass_fraction"]:
+			if e.has(key) and not Router.number(e[key], 0.0, 1.0): return "碰撞角度或质量比例无效"
+		if e.has("coupled_energy") and e.has("impact_energy") and float(e.coupled_energy) > float(e.impact_energy) * (1.0 + 1e-10):
+			return "耦合能量超过总撞击动能"
+		if e.has("fragment_suppressed") and (e.type != "merge" or not e.fragment_suppressed is String or e.fragment_suppressed.is_empty() or e.fragment_suppressed.length() > 120):
+			return "碎裂受限说明无效"
+		if e.type == "fragment":
+			if not e.get("fragment_uids") is Array or e.fragment_uids.size() < 2 or e.fragment_uids.size() > MAX_SAVED_FRAGMENTS:
+				return "碎片清单无效"
+			var ids: Dictionary = {}
+			for id in e.fragment_uids:
+				if not integer_in(id, 0, MAX_SAVED_ID) or ids.has(int(id)) or int(id) == int(e.removed_uid):
+					return "碎片标识无效或重复"
+				ids[int(id)] = true
+			if not ids.has(int(e.survivor_uid)): return "碎片清单缺少保留天体"
+			if e.has("fragment_details"):
+				if not e.fragment_details is Array or e.fragment_details.size() != ids.size(): return "碎片物理数据数量无效"
+				var total := 0.0
+				var detailed: Dictionary = {}
+				for piece in e.fragment_details:
+					if not piece is Dictionary or not integer_in(piece.get("uid"), 0, MAX_SAVED_ID) or not ids.has(int(piece.uid)) or detailed.has(int(piece.uid)):
+						return "碎片物理数据的标识无效或重复"
+					if not Router.number(piece.get("mass_solar"), 1e-300, 1e15) or not Router.number(piece.get("radius_au"), 0.0, 1e9) or not Router.vector_ok(piece.get("position_au"), 1e9) or not Router.vector_ok(piece.get("velocity_au_yr"), 1e9):
+						return "碎片质量、半径、位置或速度无效"
+					detailed[int(piece.uid)] = true
+					total += float(piece.mass_solar)
+				# Legacy fixed decimals may be rounded by one last token digit per piece.
+				var legacy_roundoff := (ids.size() + 1) * 1e-17
+				if absf(total - float(e.mass_after)) > maxf(legacy_roundoff, absf(float(e.mass_after)) * 1e-8):
+					return "碎片总质量与碰撞后质量不符"
+		elif e.has("fragment_uids") or e.has("fragment_details"):
+			return "非碎裂事件不能包含碎片"
+		if e.has("generation") != e.has("parent_event_ids"):
+			return "碰撞谱系字段不完整"
+		if e.has("parent_event_ids"):
+			if not e.parent_event_ids is Array or e.parent_event_ids.size() > 2 or not integer_in(e.generation, 0, mini(MAX_IMPACT_GENERATION, eid - 1)):
+				return "碰撞谱系或代数无效"
+			var previous_parent := 0
+			var max_parent_generation := -1
+			var all_generations_known := true
+			for entry in e.parent_event_ids:
+				if not integer_in(entry, 1, eid - 1) or int(entry) <= previous_parent:
+					return "碰撞父事件不可重复、逆序、自我指向或指向未来"
+				var parent := int(entry)
+				previous_parent = parent
+				if parent < first_event:
+					all_generations_known = false
+					continue # This parent can predate the bounded saved history.
+				if not retained.has(parent): return "保存历史中缺少被引用的父碰撞"
+				var ancestor: Dictionary = retained[parent]
+				var ancestors := impact_outputs(ancestor)
+				if not (int(e.survivor_uid) in ancestors or int(e.removed_uid) in ancestors): return "父碰撞与参与天体无关"
+				if ancestor.has("generation"):
+					max_parent_generation = maxi(max_parent_generation, int(ancestor.generation))
+				else:
+					all_generations_known = false
+			if (not e.parent_event_ids.is_empty() and int(e.generation) == 0) or int(e.generation) <= max_parent_generation or (all_generations_known and int(e.generation) != max_parent_generation + 1):
+				return "碰撞谱系的代数与父事件不一致"
+		if not Simulation.CollisionTimeline.measurement_ok(e): return "碰撞实测的质量、轨道量或参考天体无效"
+		retained[eid] = e
+	var next_event: int = int(d.get("next_event", 1))
+	if next_event <= last_event:
+		return "下一事件序号错误"
+	for body in d.bodies:
+		if body.has("last_impact_id") != body.has("impact_generation"):
+			return "天体的碰撞谱系字段不完整"
+		if not body.has("last_impact_id"): continue # Old disk saves remain valid.
+		if not body.has("uid") or not integer_in(body.last_impact_id, 1, next_event - 1) or not integer_in(body.impact_generation, 0, mini(MAX_IMPACT_GENERATION, int(body.last_impact_id) - 1)):
+			return "天体最近碰撞事件的标识或代数无效"
+		var eid := int(body.last_impact_id)
+		if retained.has(eid):
+			var event: Dictionary = retained[eid]
+			if not int(body.uid) in impact_outputs(event) or (event.has("generation") and int(body.impact_generation) != int(event.generation)):
+				return "天体碰撞谱系与事件不一致"
+		elif first_event != 0 and eid >= first_event:
+			return "保存历史中缺少天体引用的碰撞"
 	return ""
 
 static func report(sim, directory: String, audit: Array) -> Dictionary:
@@ -91,7 +277,17 @@ static func report(sim, directory: String, audit: Array) -> Dictionary:
 		content += "- 总机械能：%.12f\n- 能量比较基线时刻：%.6f\n- 相对基线变化：%.9f\n" % [sim.energy(), sim.baseline_time, statistics.relative_energy_change]
 	else:
 		content += "- Lorenz系统没有机械能定义，图表显示 x(t)；速度字段表示三维状态导数的欧氏范数，不是SI物体速度。\n"
-	content += "\n## 方法与局限\n\n天体采用带 Plummer 软化的牛顿引力（ε=0.0001），Velocity Verlet积分，子步长≤0.002。行星显示半径夸大，不处理天体接触/合并、材料破坏或相对论。\n\n双摆为等长等质量无摩擦点质量模型；Lorenz和双摆采用RK4，子步长≤0.002。双轨迹初值差默认1e-5（Lorenz x / 双摆第一角，角度单位弧度）。混沌长时间轨迹不作为精确预测。\n\n刚体采用Godot 3D求解器，120Hz；包括球和立方体接触/摩擦/弹性。能量含解析惯量的转动项，接触耗散和离散求解误差均可改变能量。SI地面基准y=0。\n\n图表/CSV保留最近1800条样本；采样每0.1仿真时间，参数/对象编辑会清空样本并重设能量基线。导入存档恢复动力学状态，但不承诺重建接触缓存或逐位相同回放。\n\n本报告由软件根据实际状态生成，无大模型编造数值；未运行的验证不能由本报告推断通过。\n\n## 当前统计 JSON\n\n```json\n" + JSON.stringify(statistics, "  ") + "\n```\n\n## 最近工具执行审计\n\n```json\n" + JSON.stringify(audit.slice(maxi(0, audit.size() - 30)), "  ") + "\n```\n"
+	content += "\n## 方法与局限\n\n太阳系采用牛顿 N 体引力、极小 Plummer 软化（ε=1e-9 AU）及局部自适应 Velocity Verlet；子步长≤0.002 年，极端近遇超预算暂停。普通天体按物理球面检测接触。低能碰撞用非弹性吸积近似。撞击动能按入射方向估计耦合比例（掠射少、正撞多）；耦合能超过等体积均匀球引力结合能的两倍，才考虑以最多30%超额能量驱动碎片相对运动。碎裂通常是3块；容量受限时可能只有2块，强撞击在有空间时最多6块。若碎片无法在不与第三天体接触的情况下排布，则退回吸积并记录。残片继续参与引力与下一次碰撞，事件记录其父ID和代数。模型守恒质量和线动量，不解材料、冲击波、自旋、气体、热辐射或潮汐；画面闪光不代表辐射测量。黑洞采用牛顿外场和基于史瓦西半径的中心捕获，不模拟广义相对论。合并可导致机械能跳变。夸大显示的球体不会提前触碰。三体独立实验使用 ε=0.0001 的约化单位。\n\n双摆为等长等质量无摩擦点质量模型；Lorenz和双摆采用RK4，子步长≤0.002。双轨迹初值差默认1e-5（Lorenz x / 双摆第一角，角度单位弧度）。混沌长时间轨迹不作为精确预测。\n\n刚体采用Godot 3D求解器，120Hz；包括球和立方体接触/摩擦/弹性。能量含解析惯量的转动项，接触耗散和离散求解误差均可改变能量。SI地面基准y=0。\n\n图表/CSV保留最近1800条样本；采样每0.1仿真时间，参数/对象编辑会清空样本并重设能量基线。导入存档恢复动力学状态，但不承诺重建接触缓存或逐位相同回放。\n\n本报告由软件根据实际状态生成，无大模型编造数值；未运行的验证不能由本报告推断通过。\n\n## 当前统计 JSON\n\n```json\n" + JSON.stringify(statistics, "  ") + "\n```\n\n## 最近工具执行审计\n\n```json\n" + JSON.stringify(audit.slice(maxi(0, audit.size() - 30)), "  ") + "\n```\n"
+	if sim.mode == "orbit" and not sim.events.is_empty():
+		var rows := "\n## 最近的碰撞与碎裂\n\n父事件指向参与天体最近一次撞击；列表较旧的父事件可能已滚出保存窗口。\n\n"
+		rows += "|事件 ID|仿真时刻（年）|结果|父事件 ID|代数|真实残片数|\n|---|---|---|---|---|---|\n"
+		for event in sim.events.slice(maxi(0, sim.events.size() - 16)):
+			var parents := PackedStringArray()
+			for id in event.get("parent_event_ids", []): parents.append(str(int(id)))
+			var label: String = {"merge": "吸积合并", "fragment": "碎裂", "capture": "黑洞捕获"}.get(event.type, "其他")
+			if event.has("fragment_suppressed"): label += "（排布受限）"
+			rows += "|%d|%.9f|%s|%s|%s|%d|\n" % [event.event_id, event.time, label, ", ".join(parents) if not parents.is_empty() else "—", str(int(event.generation)) if event.has("generation") else "—", event.get("fragment_uids", []).size()]
+		content += rows
 	var file = FileAccess.open(stem + ".md", FileAccess.WRITE)
 	if file == null:
 		return Router.fail("报告写入失败")

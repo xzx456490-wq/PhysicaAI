@@ -2,6 +2,25 @@ extends RefCounted
 ## 计算层：位置和速度采用 64 位标量数组，Vector3 只用于渲染。
 ## 天体单位 AU / 年 / 太阳质量；刚体 SI；混沌系统采用约化单位。
 
+const CollisionTimeline = preload("res://scripts/solar_collision_timeline.gd")
+# Session-only contact snapshots. Forecast clones do not retain these large states.
+var capture_collision_frames := false
+var collision_frames: Array = []
+const SolarCatalog = preload("res://scripts/solar_catalog.gd")
+const KINDS = ["star", "planet", "moon", "black_hole", "asteroid", "body", "custom"]
+const LIMIT_STEPS = 256
+const EVENT_LIMIT = 64
+const RS_AU_PER_SOLAR = 1.97413e-8 # 2GM_sun/c², AU
+var events: Array = []
+var collision_mode: String = "merge"
+var step_issue: String = ""
+var last_orbit_work: int = 0
+var orbit_work_limit: int = LIMIT_STEPS
+var last_orbit_pairs: int = 0
+var orbit_pair_limit: int = 9223372036854775807
+var topology_revision: int = 0
+var _next_uid: int = 0
+var _next_event: int = 1
 const MODES = ["orbit", "three_body", "rigid", "lorenz", "double_pendulum"]
 var mode: String = "orbit"
 var time: float = 0.0
@@ -24,7 +43,15 @@ var paused: bool = false
 var time_scale: float = 1.0
 
 func reset(which: String = "orbit") -> void:
+	collision_frames.clear()
 	mode = which
+	topology_revision += 1
+	step_issue = ""
+	collision_mode = "merge"
+	events = []
+	_next_event = 1
+	_next_uid = 0
+	softening = 1e-9 if mode == "orbit" else 0.0001
 	time = 0.0
 	gravity = 9.81
 	g_constant = 4.0 * PI * PI
@@ -38,20 +65,8 @@ func reset(which: String = "orbit") -> void:
 	chaos = [[0.1, 0.0, 0.0], [0.10001, 0.0, 0.0]]
 	pendulum = [[2.0, 1.7, 0.0, 0.0], [2.00001, 1.7, 0.0, 0.0]]
 	if mode == "orbit":
-		bodies = [body("太阳", 1.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.24), body("地球", 3.003e-6, [1.0, 0.0, 0.0], [0.0, 0.0, 2.0 * PI], 0.085), body("火星", 3.227e-7, [1.524, 0.0, 0.0], [0.0, 0.0, 2.0 * PI / sqrt(1.524)], 0.06)]
-		bodies.append(body("木星", 9.5458e-4, [-5.203, 0.0, 0.0], [0.0, 0.0, -2.0 * PI / sqrt(5.203)], 0.34))
-		bodies.append(body("土星", 2.858e-4, [0.0, 0.0, 9.537], [2.0 * PI / sqrt(9.537), 0.0, 0.0], 0.29))
-		# 去除初始质心平移；太阳不被固定，所有天体相互作用。
-		var momentum = [0.0, 0.0, 0.0]
-		var total_mass: float = 0.0
-		for b in bodies:
-			total_mass += b.m
-			for k in 3:
-				momentum[k] += b.m * b.v[k]
-		# 所有速度统一减去质心速度，保留预设的日心相对圆轨道速度。
-		for b in bodies:
-			for k in 3:
-				b.v[k] -= momentum[k] / total_mass
+		bodies = SolarCatalog.bodies()
+		_migrate_bodies()
 	elif mode == "three_body":
 		g_constant = 1.0
 		bodies = [body("天体 A", 1.0, [-0.97000436, 0.0, 0.24308753], [0.466203685, 0.0, 0.43236573], 0.09), body("天体 B", 1.0, [0.97000436, 0.0, -0.24308753], [0.466203685, 0.0, 0.43236573], 0.09), body("天体 C", 1.0, [0.0, 0.0, 0.0], [-0.93240737, 0.0, -0.86473146], 0.09)]
@@ -61,6 +76,380 @@ func reset(which: String = "orbit") -> void:
 
 static func body(label: String, mass: float, p: Array, v: Array, radius: float = 0.1) -> Dictionary:
 	return {"name": label, "m": mass, "p": p.duplicate(), "v": v.duplicate(), "radius": radius}
+
+## Proportionally scaled two-impact fixture. Nothing is fired or scripted after initialization.
+func impact_demo_state() -> Dictionary:
+	# Save through a temporary instance so calling this does not touch the live sandbox.
+	var demo = get_script().new()
+	demo.reset("orbit")
+	demo.time_scale = 0.1
+	demo.paused = false
+	demo.bodies.clear()
+	var scale := 20.0
+	var speed_scale := 1.0/sqrt(scale)
+	var fixture := [
+		["撞击目标", 3e-6, [-0.004,0.0,0.0], [5.0,0.0,0.0], 0.001],
+		["撞入行星", 1e-6, [0.004,0.00065,0.0], [-2.0,0.0,0.0], 0.001],
+		["下游行星", 6e-7, [0.0103551575,0.00348806068,0.0], [0.1,0.0,0.0], 0.0005],
+	]
+	for n in fixture.size():
+		var seed: Array = fixture[n]
+		var b := body(seed[0], seed[1], seed[2], seed[3], 1.1 * seed[4] * scale)
+		b.merge({"uid":n, "kind":"planet", "physical_radius":seed[4] * scale})
+		for k in 3:
+			b.p[k] *= scale
+			b.v[k] *= speed_scale
+		demo.bodies.append(b)
+	demo.initial_energy = demo.energy()
+	demo.rebaseline()
+	return demo.snapshot()
+
+static func schwarzschild_radius_au(mass_solar: float) -> float:
+	return RS_AU_PER_SOLAR * mass_solar
+
+func allocate_uid() -> int:
+	var value := _next_uid
+	_next_uid += 1
+	return value
+
+func _migrate_bodies() -> void:
+	var catalog := {}
+	for seed_body in SolarCatalog.bodies():
+		catalog[seed_body.name] = seed_body
+	for b in bodies:
+		if b.has("uid"):
+			_next_uid = maxi(_next_uid, int(b.uid) + 1)
+	for b in bodies:
+		if not b.has("uid"):
+			b.uid = allocate_uid()
+		else:
+			b.uid = int(b.uid)
+		for key in ["last_impact_id", "impact_generation"]:
+			if b.has(key): b[key] = int(b[key])
+		var reference: Dictionary = catalog.get(b.name, {})
+		if not b.has("kind"):
+			b.kind = reference.get("kind", "planet")
+		if not b.has("physical_radius"):
+			# A legacy draw radius has no physical interpretation. Unknown objects stay point-like.
+			b.physical_radius = reference.get("physical_radius", 0.0)
+		if b.kind == "black_hole":
+			b.physical_radius = schwarzschild_radius_au(b.m)
+
+static func _bh(b: Dictionary) -> bool:
+	return b.get("kind", "") == "black_hole"
+
+static func _contact(a: Dictionary, b: Dictionary) -> float:
+	var x := _bh(a)
+	var y := _bh(b)
+	if x or y:
+		# Capture of the partner's CENTER, not its exaggerated visual mesh or Roche radius.
+		return (schwarzschild_radius_au(a.m) if x else 0.0) + (schwarzschild_radius_au(b.m) if y else 0.0)
+	return float(a.get("physical_radius", 0.0)) + float(b.get("physical_radius", 0.0))
+
+static func _dot(a: Array, b: Array) -> float:
+	return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
+
+static func _bisector(v: Array, fallback: Array) -> Array:
+	var n := sqrt(_dot(v, v))
+	return [v[0]/n, v[1]/n, v[2]/n] if n > 0.0 else fallback.duplicate()
+
+func _merge(i: int, j: int, event_time: float) -> void:
+	var a: Dictionary = bodies[i]
+	var b: Dictionary = bodies[j]
+	var capture := _bh(a) or _bh(b)
+	if (_bh(b) and not _bh(a)) or (_bh(a) == _bh(b) and b.m > a.m):
+		a = bodies[j]
+		b = bodies[i]
+		j = i
+	var contact_before := snapshot() if capture_collision_frames else {}
+	if capture_collision_frames: contact_before.time = event_time
+	var measurement := CollisionTimeline.before_contact(bodies,a,b,g_constant,softening)
+	var combined: float = a.m + b.m
+	var mass_ratio: float = b.m / combined
+	var original_size := bodies.size()
+	var relative := []
+	var displacement := []
+	var center := []
+	var drift := []
+	var parent_ids: Array = []
+	var generation := 0
+	for source in [a, b]:
+		var parent_id = source.get("last_impact_id")
+		if parent_id is int or parent_id is float:
+			if is_finite(float(parent_id)) and parent_id > 0 and parent_id < _next_event and not int(parent_id) in parent_ids:
+				parent_ids.append(int(parent_id))
+				var depth = source.get("impact_generation", 0)
+				if (depth is int or depth is float) and is_finite(float(depth)):
+					generation = maxi(generation, int(clampf(float(depth), 0.0, float(parent_id) - 1.0)) + 1)
+	parent_ids.sort()
+	for k in 3:
+		relative.append(b.v[k] - a.v[k])
+		displacement.append(b.p[k] - a.p[k])
+		center.append(a.p[k] + displacement[k] * mass_ratio)
+		drift.append(a.v[k] + relative[k] * mass_ratio)
+	var speed := sqrt(_dot(relative, relative))
+	var direction := _bisector(relative, [0.0,0.0,0.0])
+	var normal := _bisector(displacement, [-direction[0], -direction[1], -direction[2]])
+	var incidence := clampf(-_dot(direction, normal), 0.0, 1.0)
+	var impact_energy: float = 0.5 * a.m * mass_ratio * speed * speed
+	var r_before: float = a.get("physical_radius", 0.0)
+	var total_radius := pow(pow(r_before, 3) + pow(float(b.get("physical_radius", 0.0)), 3), 1.0/3.0)
+	# An explicitly simplified material-free estimate: near-tangent impacts couple less
+	# energy than head-on impacts. The true shock/material threshold is not modeled.
+	var binding := 0.6 * g_constant * combined * combined / maxf(total_radius, 1e-30)
+	var coupled := impact_energy * (0.15 + 0.85 * incidence)
+	var surplus := coupled - 2.0 * binding
+	var contact_position: Array = []
+	for k in 3:
+		contact_position.append(a.p[k] + normal[k] * (schwarzschild_radius_au(a.m) if capture else r_before))
+	var new_draw: float = clampf(a.radius * (total_radius/r_before), 1e-4, 10.0) if r_before > 0.0 and not capture else a.radius
+	var pieces := []
+	if not capture and total_radius > 0.0 and surplus > 0.0:
+		pieces = _dispersal(a, b, combined, total_radius, new_draw, direction, normal, mass_ratio, incidence, surplus, binding, center, drift, mini(6, 66 - original_size))
+	a.p = center
+	a.v = drift
+	a.m = combined
+	a.physical_radius = schwarzschild_radius_au(combined) if capture else total_radius
+	a.radius = new_draw
+	a.last_impact_id = _next_event
+	a.impact_generation = generation
+	var record := {"event_id": _next_event, "type": "capture" if capture else ("fragment" if not pieces.is_empty() else "merge"),
+		"time": event_time, "survivor_uid": a.get("uid", -1), "removed_uid": b.get("uid", -1), "survivor": a.name, "removed": b.name,
+		"mass_after": combined, "position": center.duplicate(), "contact_position": contact_position, "impact_energy": impact_energy, "impact_speed": speed,
+		"binding_estimate": binding, "coupled_energy": coupled, "incidence": incidence, "projectile_mass_fraction": mass_ratio,
+		"impact_direction": direction, "contact_normal": normal, "parent_event_ids": parent_ids, "generation": generation}
+	bodies.remove_at(j)
+	if not pieces.is_empty():
+		var ids := []
+		var details := []
+		for n in pieces.size():
+			var piece: Dictionary = a if n == 0 else a.duplicate(true)
+			if n > 0:
+				piece.uid = allocate_uid()
+				piece.name = "碎片#" + str(piece.uid)
+				bodies.append(piece)
+			piece.merge(pieces[n], true)
+			piece.kind = "asteroid"
+			ids.append(piece.uid)
+			details.append({"uid": piece.uid, "mass_solar": piece.m, "radius_au": piece.physical_radius, "velocity_au_yr": piece.v.duplicate(), "position_au": piece.p.duplicate()})
+		record["fragment_uids"] = ids
+		record["fragment_details"] = details
+	elif not capture and surplus > 0.0:
+		record["fragment_suppressed"] = "邻近天体或数值边界限制碎片排布；以吸积近似保留质量和线动量"
+	record["measurement"] = CollisionTimeline.after_contact(measurement,bodies,a,g_constant,softening)
+	events.append(record)
+	_next_event += 1
+	if events.size() > EVENT_LIMIT:
+		events.pop_front()
+	if capture_collision_frames:
+		var contact_after := snapshot()
+		contact_after.time = event_time
+		collision_frames.append({"id":record.event_id,"before":contact_before,"after":contact_after,"softening":softening})
+		if collision_frames.size() > CollisionTimeline.FRAME_LIMIT: collision_frames.pop_front()
+	topology_revision += 1
+
+# Deterministic mass/geometry-dependent proxy, not a hydrodynamic explosion solve.
+# Removing weighted means conserves COM and net momentum; the resolved debris
+# kinetic budget is at most 30% of the coupled energy above the breakup threshold.
+func _dispersal(a: Dictionary, b: Dictionary, mass: float, radius_au: float, draw: float, axis: Array, normal: Array,
+		mass_ratio: float, incidence: float, surplus: float, binding: float, center: Array, drift: Array, capacity: int) -> Array:
+	var violence := surplus / (surplus + 2.0 * binding)
+	# A small impactor near threshold leaves most mass in a leading remnant. Greater
+	# coupled energy and a larger projectile shift mass into the other two ejecta.
+	var primary_weight := clampf(0.88 - 0.29 * violence - 0.19 * (2.0 * mass_ratio), 0.43, 0.88)
+	var count := mini(3, capacity)
+	var severity := surplus / maxf(binding * 2.0, 1e-300)
+	if capacity > 3 and incidence > 0.65 and mass_ratio >= 0.08 and severity > 90.0:
+		count = mini(capacity, 4 + int(severity > 180.0) + int(severity > 360.0))
+	if count == 2: primary_weight = maxf(primary_weight, 0.53)
+	var weights := [primary_weight]
+	var taper := (0.42 - 0.1 * (1.0 - incidence)) / (0.58 + 0.1 * (1.0 - incidence))
+	var total_tail := 0.0
+	for n in range(1, count):
+		weights.append(pow(taper, n - 1))
+		total_tail += weights[n]
+	for n in range(1, count):
+		weights[n] *= (1.0 - primary_weight) / total_tail
+	var axial := _dot(normal, axis)
+	var perpendicular := [normal[0]-axial*axis[0], normal[1]-axial*axis[1], normal[2]-axial*axis[2]]
+	var default_tangent := [-axis[2], 0.0, axis[0]] if absf(axis[1]) < 0.9 else [0.0, axis[2], -axis[1]]
+	var tangent := _bisector(perpendicular, _bisector(default_tangent, [0.0,1.0,0.0])) if _dot(perpendicular,perpendicular) > 1e-16 else _bisector(default_tangent, [0.0,1.0,0.0])
+	var directions: Array = []
+	var radii: Array = []
+	var mean := [0.0, 0.0, 0.0]
+	for n in weights.size():
+		var angle := TAU * n / float(weights.size())
+		var spread := 0.55 + 0.45 * incidence
+		var direction := []
+		for k in 3:
+			direction.append(axis[k]*cos(angle) + tangent[k]*sin(angle)*spread)
+			mean[k] += weights[n] * direction[k]
+		directions.append(direction)
+		radii.append(radius_au * pow(weights[n], 1.0/3.0))
+	var inertia := 0.0
+	for n in weights.size():
+		for k in 3:
+			directions[n][k] -= mean[k]
+			inertia += weights[n] * directions[n][k] * directions[n][k]
+	var kick := sqrt(0.6 * surplus / (mass * inertia))
+	var spacing := 0.0
+	for n in weights.size():
+		for m in range(n + 1, weights.size()):
+			spacing = maxf(spacing, 1.025 * (radii[n] + radii[m]) / distance64(directions[n], directions[m]))
+	# Spacing may create no new contact on its own: test all candidate centers
+	# with all already present bodies. Reject debris if no conservative gap fits.
+	var position_quantum := maxf(maxf(absf(center[0]), absf(center[1])), absf(center[2])) * 1e-15
+	for expand in [1.0, 1.06, 1.12, 1.18]:
+		var pieces: Array = []
+		var fits := true
+		for n in weights.size():
+			var p := []
+			var v := []
+			for k in 3:
+				p.append(center[k] + directions[n][k] * maxf(spacing, position_quantum) * expand)
+				v.append(drift[k] + directions[n][k] * kick)
+				fits = fits and is_finite(p[k]) and is_finite(v[k]) and absf(p[k]) <= 1e9 and absf(v[k]) <= 1e9
+			var piece := {"p": p, "v": v, "m": mass * weights[n], "physical_radius": radii[n], "radius": clampf(draw * radii[n]/radius_au, 1e-4, 10.0)}
+			if piece.physical_radius <= 0.0 or piece.m <= 0.0:
+				fits = false
+				break
+			for other in pieces:
+				if distance64(p, other.p) <= _contact(piece, other):
+					fits = false
+					break
+			if fits:
+				for other in bodies:
+					if is_same(other, a) or is_same(other, b): continue
+					if distance64(p, other.p) <= _contact(piece, other):
+						fits = false
+						break
+			if not fits: break
+			pieces.append(piece)
+		if fits: return pieces
+	return []
+
+func _halt(reason: String) -> void:
+	step_issue = reason
+	paused = true
+
+func _valid_orbit_state() -> bool:
+	if not is_finite(g_constant) or g_constant <= 0.0 or not is_finite(time):
+		return false
+	for b in bodies:
+		var radius_au: float = b.get("physical_radius", 0.0)
+		if not is_finite(b.m) or b.m <= 0.0 or b.m > 1e15 or not is_finite(radius_au) or radius_au < 0.0:
+			return false
+		for k in 3:
+			if not is_finite(b.p[k]) or not is_finite(b.v[k]) or absf(b.p[k]) > 1e9 or absf(b.v[k]) > 1e9:
+				return false
+	return true
+
+# One pair scan simultaneously chooses the local step and checks for contact.
+# Capping by both r/v and sqrt(r³/GM) resolves fast fly-bys, not just circular orbits.
+func _orbital_slice(remaining: float, near_pairs: Array) -> float:
+	var h := minf(remaining, 0.002)
+	for i in bodies.size():
+		var a: Dictionary = bodies[i]
+		for j in range(i + 1, bodies.size()):
+			var b: Dictionary = bodies[j]
+			var dx: float = b.p[0] - a.p[0]
+			var dy: float = b.p[1] - a.p[1]
+			var dz: float = b.p[2] - a.p[2]
+			var r2 := dx * dx + dy * dy + dz * dz
+			if collision_mode == "merge":
+				var contact := _contact(a, b)
+				if contact > 0.0 and r2 <= contact * contact:
+					_merge(i, j, time)
+					return -1.0 # Rescan: topology changed at the current time.
+				if contact > 0.0 and r2 < 4.0 * (contact * contact + softening * softening):
+					near_pairs.append(Vector2i(i, j))
+			var eff2 := r2 + softening * softening
+			var local_period := sqrt(eff2 * sqrt(eff2) / (g_constant * (a.m + b.m)))
+			h = minf(h, 0.055 * local_period)
+			var vx: float = b.v[0] - a.v[0]
+			var vy: float = b.v[1] - a.v[1]
+			var vz: float = b.v[2] - a.v[2]
+			var vv := vx * vx + vy * vy + vz * vz
+			if vv > 0.0:
+				h = minf(h, 0.12 * sqrt(eff2 / vv))
+	return h
+
+func _step_orbit(dt: float) -> void:
+	last_orbit_work = 0
+	last_orbit_pairs = 0
+	if not _valid_orbit_state() or not is_finite(dt) or dt < 0.0:
+		_halt("数值状态或步长无效；已暂停，请撤销或调整参数。")
+		return
+	step_issue = ""
+	var remaining := dt
+	for _step in mini(LIMIT_STEPS, orbit_work_limit):
+		if remaining <= 0.0:
+			return
+		var n := bodies.size()
+		var count := maxi(1, (n * (n - 1)) >> 1)
+		if last_orbit_pairs + count > orbit_pair_limit:
+			_halt("预演天体对预算耗尽；保留已实际计算的时间。")
+			return
+		last_orbit_pairs += count
+		last_orbit_work += 1
+		var near_pairs: Array = []
+		var h := _orbital_slice(remaining, near_pairs)
+		if h < 0.0:
+			continue
+		if not is_finite(h) or h <= 0.0 or time + h == time:
+			_halt("近遇步长低于当前时间精度；已暂停。可撤销、调低倍率或移开天体。")
+			return
+		# A bounded-size checkpoint lets a failed update return to the last finite state.
+		var old_p: Array = []
+		var old_v: Array = []
+		for b in bodies:
+			old_p.append(b.p.duplicate())
+			old_v.append(b.v.duplicate())
+		verlet(h)
+		if not _valid_orbit_state():
+			for i in bodies.size():
+				bodies[i].p = old_p[i]
+				bodies[i].v = old_v[i]
+			_halt("数值超出可解析范围；已回到上一有效子步并暂停。")
+			return
+		# Relative drift chord vs. physical contact sphere, catching grazing crossings whose
+		# endpoints are both outside. Choose the first crossing, then resume the remaining time.
+		var earliest := 1.0
+		var pair_i := -1
+		var pair_j := -1
+		for pair in near_pairs:
+			var i: int = pair.x
+			var j: int = pair.y
+			var r := _contact(bodies[i], bodies[j])
+			if r <= 0.0: continue
+			var aa := 0.0
+			var bb := 0.0
+			var cc := -r*r
+			for k in 3:
+				var start: float = old_p[j][k] - old_p[i][k]
+				var shift: float = (bodies[j].p[k] - bodies[i].p[k]) - start
+				aa += shift * shift
+				bb += start * shift
+				cc += start * start
+			if aa <= 0.0 or bb >= 0.0: continue
+			var disc := bb*bb - aa*cc
+			if disc < 0.0: continue
+			var frac := cc / (-bb + sqrt(disc))
+			if frac >= 0.0 and frac <= earliest:
+				earliest = frac
+				pair_i = i
+				pair_j = j
+		if pair_i >= 0:
+			for i in bodies.size():
+				for k in 3:
+					bodies[i].p[k] = lerpf(old_p[i][k], bodies[i].p[k], earliest)
+					bodies[i].v[k] = lerpf(old_v[i][k], bodies[i].v[k], earliest)
+			h *= earliest
+			_merge(pair_i, pair_j, time + h)
+		time += h
+		remaining -= h
+	if remaining > 0.0:
+		_halt("近遇或请求时间跨度超过子步预算；保留已实际计算的时间并暂停，请降低时间倍率或调整初态。")
 
 func accelerations() -> Array:
 	var result: Array = []
@@ -77,6 +466,9 @@ func accelerations() -> Array:
 	return result
 
 func step(dt: float) -> void:
+	if mode == "orbit":
+		_step_orbit(dt)
+		return
 	# 固定上界子步长；不受绘制帧率影响。
 	var count: int = maxi(1, int(ceil(dt / 0.002)))
 	var h: float = dt / count
@@ -209,9 +601,10 @@ func sample() -> Dictionary:
 	return row
 
 func snapshot() -> Dictionary:
-	return {"schema": 1, "mode": mode, "time": time, "gravity": gravity, "g_constant": g_constant, "sigma": sigma, "rho": rho, "beta": beta, "bodies": bodies.duplicate(true), "chaos": chaos.duplicate(true), "pendulum": pendulum.duplicate(true), "initial_energy": initial_energy, "baseline_energy": baseline_energy, "baseline_time": baseline_time, "rigid_state": rigid_state.duplicate(true), "history": history.duplicate(true), "samples": samples, "paused": paused, "time_scale": time_scale}
+	return {"events": events.duplicate(true), "collision_mode": collision_mode, "next_uid": _next_uid, "next_event": _next_event, "step_issue": step_issue, "schema": 1, "mode": mode, "time": time, "gravity": gravity, "g_constant": g_constant, "sigma": sigma, "rho": rho, "beta": beta, "bodies": bodies.duplicate(true), "chaos": chaos.duplicate(true), "pendulum": pendulum.duplicate(true), "initial_energy": initial_energy, "baseline_energy": baseline_energy, "baseline_time": baseline_time, "rigid_state": rigid_state.duplicate(true), "history": history.duplicate(true), "samples": samples, "paused": paused, "time_scale": time_scale}
 
 func restore(data: Dictionary) -> void:
+	collision_frames.clear()
 	mode = data.mode
 	time = data.time
 	gravity = data.gravity
@@ -220,6 +613,22 @@ func restore(data: Dictionary) -> void:
 	rho = data.rho
 	beta = data.beta
 	bodies = data.bodies.duplicate(true)
+	topology_revision += 1
+	softening = 1e-9 if mode == "orbit" else 0.0001
+	events = data.get("events", []).duplicate(true)
+	for event in events:
+		for key in ["event_id","survivor_uid","removed_uid","generation"]:
+			if event.has(key): event[key] = int(event[key])
+		for key in ["parent_event_ids","fragment_uids"]:
+			if event.has(key): event[key] = event[key].map(func(id): return int(id))
+		for fragment in event.get("fragment_details", []):
+			fragment.uid = int(fragment.uid)
+	collision_mode = data.get("collision_mode", "merge")
+	step_issue = data.get("step_issue", "")
+	_next_uid = int(data.get("next_uid", 0))
+	_next_event = int(data.get("next_event", 1))
+	if mode == "orbit":
+		_migrate_bodies()
 	chaos = data.chaos.duplicate(true)
 	pendulum = data.pendulum.duplicate(true)
 	initial_energy = data.initial_energy
@@ -238,13 +647,13 @@ func rebaseline() -> void:
 	samples = 0
 
 func statistics() -> Dictionary:
-	return {"mode": mode, "time": time, "units": units(), "energy": energy() if mode != "lorenz" else null, "energy_baseline": baseline_energy if mode != "lorenz" else null, "baseline_time": baseline_time, "relative_energy_change": (energy() - baseline_energy) / maxf(abs(baseline_energy), 1e-12) if mode != "lorenz" else null, "max_speed": max_speed(), "distance": separation(), "retained_samples": history.size(), "total_samples": samples, "last_samples": history.slice(maxi(0, history.size() - 30)), "note": "洛伦兹系统耗散，无机械能定义；刚体能量含平动/转动/重力势能，接触耗散与求解误差均可能改变能量。"}
+	return {"mode": mode, "time": time, "collision_mode": collision_mode, "last_events": events.slice(maxi(0, events.size()-10)), "step_issue": step_issue, "units": units(), "energy": energy() if mode != "lorenz" else null, "energy_baseline": baseline_energy if mode != "lorenz" else null, "baseline_time": baseline_time, "relative_energy_change": (energy() - baseline_energy) / maxf(abs(baseline_energy), 1e-12) if mode != "lorenz" else null, "max_speed": max_speed(), "distance": separation(), "retained_samples": history.size(), "total_samples": samples, "last_samples": history.slice(maxi(0, history.size() - 30)), "note": "洛伦兹系统耗散，无机械能定义；刚体能量含平动/转动/重力势能，接触耗散与求解误差均可能改变能量。"}
 
 func units() -> String:
 	if mode == "orbit":
 		return "AU · yr · M☉；能量 M☉·AU²/yr²；显示半径夸大"
 	if mode == "three_body":
-		return "约化单位：G=1，初始各质量=1；显示半径仅示意"
+		return "约化单位：当前 G=" + str(g_constant) + "；显示半径仅示意"
 	if mode == "lorenz":
 		return "无量纲 Lorenz；时间为方程时间"
 	return "m · s · kg；能量 J"

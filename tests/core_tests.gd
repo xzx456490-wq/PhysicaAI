@@ -17,7 +17,9 @@ func run() -> void:
 	sim.reset("orbit")
 	var e0: float = sim.energy()
 	var max_drift: float = 0.0
-	var initial: Array = sim.bodies[1].p.duplicate()
+	var initial: Array = []
+	# Compare consistently in heliocentric coordinates; the new barycentric preset has nonzero Sun position.
+	for k in 3: initial.append(sim.bodies[1].p[k] - sim.bodies[0].p[k])
 	for i in 10000:
 		sim.step(0.001)
 		max_drift = maxf(max_drift, abs((sim.energy() - e0) / e0))
@@ -56,6 +58,7 @@ func run() -> void:
 	var lorenz_error: float = Sim.distance64(sim.chaos[0], fine.chaos[0])
 	check("Lorenz 1时间单位对细步长参考差 < 1e-4", lorenz_error < 1e-4, {"difference": lorenz_error, "rk4": sim.chaos[0], "reference": fine.chaos[0]})
 	app = load("res://main.tscn").instantiate()
+	app.solar_only = false
 	root.add_child(app)
 	await process_frame
 	app.router.execute("set_paused", {"paused": true})
@@ -75,6 +78,48 @@ func run() -> void:
 	before = JSON.stringify(app.sim.snapshot())
 	result = app.router.execute("compare_experiments", {"duration": 1.0, "perturbation": 0.00001})
 	check("对照实验计算非零差且不修改现场", result.ok and result.final_position_difference > 0 and before == JSON.stringify(app.sim.snapshot()), result)
+	app.create_experiment("three_body")
+	app.router.execute("set_paused", {"paused": true})
+	app.router.execute("configure_system", {"property": "g_constant", "value": 2.0})
+	check("三体数据单位显示当前引力常数", app.router.execute("get_experiment_data").data.units.contains("当前 G=2"))
+	before = JSON.stringify(app.sim.snapshot())
+	var overlapping: Dictionary = app.router.execute("modify_property", {"id": 0, "property": "position", "value": app.sim.bodies[1].p})
+	check("拒绝把天体移到已有天体的位置且不改现场", not overlapping.ok and before == JSON.stringify(app.sim.snapshot()))
+	app.create_experiment("lorenz")
+	app.router.execute("set_paused", {"paused": true})
+	before = JSON.stringify(app.sim.snapshot())
+	result = app.router.execute("compare_experiments", {"duration": 0.08, "perturbation": 0.001})
+	var points: Array = result.get("timeline", [])
+	check("对照返回带单位的积分序列、末态和峰值", points.size() == 11 and points[0].elapsed == 0.0 and is_equal_approx(points[0].distance, 0.001) and is_equal_approx(points[-1].elapsed, 0.08) and points[-1].distance == result.final_position_difference and result.peak_position_difference >= result.final_position_difference and result.distance_unit == "无量纲" and before == JSON.stringify(app.sim.snapshot()))
+	var reference_1 = Sim.new()
+	var reference_2 = Sim.new()
+	reference_1.restore(app.sim.snapshot())
+	reference_2.restore(app.sim.snapshot())
+	reference_2.chaos[0][0] += 0.001
+	var expected_peak: float = 0.001
+	for _i in 80:
+		reference_1.step(0.001)
+		reference_2.step(0.001)
+		expected_peak = maxf(expected_peak, Sim.distance64(reference_1.chaos[0], reference_2.chaos[0]))
+	var ref_end: float = Sim.distance64(reference_1.chaos[0], reference_2.chaos[0])
+	check("对照峰值与末态差通过更细步长数值参考", abs(result.get("final_position_difference", -1.0) - ref_end) < 1e-8 and abs(result.get("peak_position_difference", -1.0) - expected_peak) < 1e-8)
+	app.create_experiment("orbit")
+	app.router.execute("set_paused", {"paused": true})
+	for index in 25:
+		app.sim.bodies.append(Sim.body("预算测试", 1e-6, [float(index) + 12.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
+	before = JSON.stringify(app.sim.snapshot())
+	result = app.router.execute("compare_experiments", {"duration": 10, "perturbation": 0.001})
+	check("超预算引力对照在积分前拒绝，不改现场", not result.ok and before == JSON.stringify(app.sim.snapshot()))
+	app.create_experiment("rigid")
+	app.router.execute("set_paused", {"paused": true})
+	app.lab.clear_objects()
+	var cube = app.lab.add_rigid([0, 3, 0], [0, 0, 0], 1.0, 0.5, "box")
+	cube.rotation.z = PI / 4
+	app.lab.capture_rigids()
+	before = JSON.stringify(app.sim.snapshot())
+	var below: Dictionary = app.router.execute("modify_property", {"id": 0, "property": "position", "value": [0, 0.6, 0]})
+	check("拒绝让已旋转立方体穿过地面且不改现场", not below.ok and before == JSON.stringify(app.sim.snapshot()))
+	check("允许把旋转立方体移动到合法高度", app.router.execute("modify_property", {"id": 0, "property": "position", "value": [0, 0.8, 0]}).ok and abs(cube.position.y - 0.8) < 1e-6)
 	for mode in Sim.MODES:
 		app.create_experiment(mode)
 		app.sim.paused = true
