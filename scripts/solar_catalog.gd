@@ -1,5 +1,5 @@
 extends RefCounted
-## Reproducible approximate J2000 initial conditions, not current ephemerides.
+## New scenes: frozen NASA/JPL J2000 TDB body-center states. Saved scenes keep their own states.
 ## Positions AU, velocities AU/year, masses solar; XZ is the ecliptic.
 const AU_KM = 149597870.7
 const SOLAR_MASS_1E24_KG = 1988410.0
@@ -47,7 +47,7 @@ static func _state(a: float, e: float, i_deg: float, omega_deg: float,
 		v[k] = speed * (-s*u[k] + b*c*w[k])
 	return [p, v]
 
-static func bodies() -> Array:
+static func _legacy_approximate_bodies() -> Array:
 	var result := [_body(0, "太阳", 1.0, 695700.0, 0.24, "star", [[0.0,0.0,0.0],[0.0,0.0,0.0]])]
 	for row in PLANETS:
 		var mass: float = row[1] / SOLAR_MASS_1E24_KG
@@ -66,6 +66,9 @@ static func bodies() -> Array:
 		moon.p[k] += relative[0][k] * earth.m / em_mass
 		moon.v[k] += relative[1][k] * earth.m / em_mass
 	result.append(moon)
+	return _center_ten(result)
+
+static func _center_ten(result: Array) -> Array:
 	var mass_sum := 0.0
 	var moment := [0.0, 0.0, 0.0]
 	var momentum := [0.0, 0.0, 0.0]
@@ -79,3 +82,55 @@ static func bodies() -> Array:
 			body.p[k] -= moment[k] / mass_sum
 			body.v[k] -= momentum[k] / mass_sum
 	return result
+
+# The release excludes docs/*: include only the checked, short, derived numeric
+# resource at runtime. Each row stores UID, NAIF ID, JPL X,Y,Z,VX,VY,VZ.
+const SEED_FILE := "res://assets/ephemeris/j2000_ssb_seed.tres"
+const SEED_SHA256 := "be1897b46b8a8af068484c4f371fbd44b372e6589c3d88aabfba8956bdf01d49"
+const SCIENCE_SHA256 := "37522d927126964b7f3eb34fc16874ecddca370dbdad2773b9cdb3889e2440cc"
+const BODY_IDS := [10,399,499,599,699,199,299,799,899,301]
+static var _warned_fallback := false
+
+static func _decode_seed(payload: String) -> Array:
+	if payload.sha256_text() != SEED_SHA256:
+		return []
+	var lines := payload.split("\n")
+	if lines.size()!=11 or lines[0]!=SCIENCE_SHA256:
+		return []
+	var states := []
+	for i in 10:
+		var row := lines[i+1].split(",")
+		if row.size()!=8 or row[0]!=str(i) or row[1]!=str(BODY_IDS[i]):
+			return []
+		var num := []
+		for j in range(2,8):
+			if not row[j].is_valid_float(): return []
+			var value := row[j].to_float()
+			if not is_finite(value): return []
+			num.append(value)
+		# Existing lab & camera define the ecliptic as XZ. One axis swap
+		# on BOTH vectors, AU/day -> AU/Julian-year exactly once.
+		states.append([[num[0],num[2],num[1]],[num[3]*365.25,num[5]*365.25,num[4]*365.25]])
+	return states
+
+static func bodies() -> Array:
+	var states := []
+	if ResourceLoader.exists(SEED_FILE):
+		var packed := ResourceLoader.load(SEED_FILE) as Resource
+		if packed != null and typeof(packed.get_meta("jpl_vectors","")) == TYPE_STRING:
+			states = _decode_seed(packed.get_meta("jpl_vectors",""))
+	if states.is_empty():
+		# Missing or locally damaged pack: preserve a runnable sandbox but
+		# explicitly identify the fallback. Never accept a partial hybrid.
+		if not _warned_fallback:
+			push_warning("JPL 初值缺失或校验失败；使用旧版近似 J2000 轨道，不是 Horizons 状态。")
+			_warned_fallback = true
+		return _legacy_approximate_bodies()
+	var result := [_body(0,"太阳",1.0,695700.0,0.24,"star",states[0])]
+	for row in PLANETS:
+		var uid := result.size()
+		result.append(_body(uid,row[0],row[1]/SOLAR_MASS_1E24_KG,row[2],row[3],"planet",states[uid]))
+	result.append(_body(9,"月球",MOON_MASS,1737.4,0.030,"moon",states[9]))
+	# Same translation and boost for all 10, including the Sun. Keeps all
+	# relative states; the live origin is the modeled COM, not the exact SSB.
+	return _center_ten(result)
