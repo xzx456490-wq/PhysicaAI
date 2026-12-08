@@ -52,10 +52,10 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 		# The non-emitting silhouette and illustrative accretion disk do not determine capture.
 		var black := ShaderMaterial.new()
 		black.shader = preload("res://shaders/sandbox_shadow.gdshader")
-		black.set_shader_parameter("shadow_radius", radius)
 		node.material_override = black
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var disk := MeshInstance3D.new()
+		disk.name = "AccretionEmission"
 		# A bounded image plane evaluates only this hole's rays, not a
 		# full-screen effect. Disk orientation remains fixed in world space.
 		var patch := QuadMesh.new()

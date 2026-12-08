@@ -12,7 +12,7 @@ varying vec3 axis_x;
 varying vec3 axis_z;
 varying float apparent;
 varying float world_radius;
-varying float close_lens;
+varying float observer_ratio;
 
 void vertex() {
 	vec3 center = MODELVIEW_MATRIX[3].xyz;
@@ -28,7 +28,7 @@ void vertex() {
 	world_radius = shadow_radius*s;
 	float q = min(0.94, world_radius/max(0.000001,length(center)));
 	apparent = inversesqrt(1.0-q*q);
-	close_lens = smoothstep(0.092,0.153,q);
+	observer_ratio = q;
 	MODELVIEW_MATRIX = mat4(vec4(right*s,0.0), vec4(up*s,0.0), vec4(facing*s,0.0), vec4(center,1.0));
 }
 
@@ -54,54 +54,162 @@ float orbit_radius(float b, float phi) {
 	return 0.38490018/max(inverse_r, 1e-5); // lengths in apparent shadow radii
 }
 
-vec3 emitter(vec2 ray, vec3 n, float b, float phi, out float opacity, out float depth) {
-	float r = orbit_radius(b, phi);
-	float edge_width = clamp(fwidth(r)*0.25, 0.035, 0.16);
-	// No optically bright gas in the model's plunging region (ISCO at 3 Rs).
-	float inner = smoothstep(1.155-edge_width, 1.42+edge_width, r);
-	float outer = 1.0-smoothstep(4.2, 7.45, r);
-	float delta = max(0.0, r-1.26);
-	float density = inner*outer;
-	vec3 direction = vec3(ray*sin(phi),cos(phi));
-	vec2 uv = vec2(dot(direction,normalize(axis_x)),dot(direction,normalize(axis_z)));
-	float azimuth = atan(uv.y,uv.x);
-	float winding = azimuth + 2.0*log(max(1.0,r))-visual_time*0.15/pow(max(1.0,r),0.85);
-	vec2 swirled = vec2(cos(winding),sin(winding));
-	float veins = noise2(swirled*3.1+vec2(r*2.6,0.55*r));
-	float shear = noise2(swirled*6.5+vec2(r*4.2,-r*0.4));
-	// Tapered, independently shearing filaments instead of a uniform white band.
-	vec2 fil_q = swirled*vec2(15.0,8.0)+vec2(r*19.4+3.6*shear,-r*3.2);
-	float sharp = 1.0-smoothstep(0.32,1.65,length(fwidth(fil_q)));
-	float filaments = (noise2(fil_q)-0.5)*sharp;
-	float speedsign = dot(cross(n,direction),vec3(0.0,0.0,1.0));
-	float boost = pow(1.0/(1.0-mix(0.10,0.028,close_lens)*speedsign/sqrt(max(1.0,r))),2.0);
-	float core = 1.30*exp(-1.08*delta);
-	float tails = 0.28*exp(-0.54*delta);
-	float glow = density*(core+tails)*(0.58+0.38*veins+0.22*shear+0.38*filaments)*boost*(1.0+0.39*close_lens);
-	vec3 temperature = mix(vec3(0.65,0.75,1.02),vec3(1.10,0.98,0.85),0.80*exp(-0.61*delta));
-	temperature = mix(temperature,vec3(1.09,0.98,0.87),0.57*close_lens);
-	opacity = density*mix(0.72,0.50,close_lens);
-	depth = max(0.0,r*direction.z) * smoothstep(0.03,0.18,density);
-	return temperature*glow;
+// Three emission surfaces: a dense equatorial photosphere with two less
+// opaque streams above/below it. Each is intersected on the LUT light ray,
+// not shifted in screen space. This is a thin, stratified emission model,
+// not a solution of a 3-D fluid flow.
+vec4 gas(vec3 dir, vec3 n, float r, float layer, bool indirect, bool direct_foreground, out float depth) {
+	float px = clamp(fwidth(r), 0.0001, 0.22);
+	float inner = smoothstep(1.155 - px*0.22, 1.34 + px*0.22, r);
+	float rim = 1.0 - smoothstep(4.45, 7.15, r);
+	float envelope = inner*rim;
+	depth = max(0.0,r*dir.z)*smoothstep(0.015,0.07,envelope);
+	float rr = clamp(r,1.0,7.2);
+	float delta = max(0.0,rr - 1.28);
+	vec2 d = vec2(dot(dir,normalize(axis_x)), dot(dir,normalize(axis_z)));
+	float az = atan(d.y,d.x);
+	float lr = log(rr);
+	// Blend two bounded stretches of differential rotation: without the
+	// reset even a paused/reopened scene would eventually wind to noise.
+	float tick = visual_time/22.0;
+	float t0 = (fract(tick)-0.5)*22.0;
+	float t1 = (fract(tick+0.5)-0.5)*22.0;
+	float w0 = 1.0-abs(2.0*fract(tick)-1.0);
+	float omega = (0.57+0.060*layer)/pow(rr,1.5);
+	float grain = 0.0;
+	float ridge = 0.0;
+	float masking = 0.0;
+	float immersion = direct_foreground ?
+		smoothstep(0.222,0.270,observer_ratio)*smoothstep(0.07,0.54,dir.z) : 0.0;
+	float stream_pockets = 0.0;
+	for (int j=0; j<2; j++) {
+		float advection = (j==0 ? t0 : t1)*omega;
+		float ang = az + 1.35*lr + layer*0.39 - advection;
+		vec2 flow = vec2(cos(ang),sin(ang));
+		// Broad clumps modulate the *position* of finer stream boundaries.
+		float clump = noise2(flow*2.15 + vec2(lr*3.3,lr*1.3)+layer*3.4);
+		float crease = noise2(flow*4.7 + vec2(lr*10.5,-lr*1.4)+layer*2.3);
+		float warp = 2.4*(clump-0.5)+0.8*(crease-0.5);
+		float phase = 28.0*lr + warp*2.0 + 1.18*sin(ang*2.0+rr) + layer*1.7;
+		float fine = 1.0-smoothstep(0.65,3.5,abs(fwidth(phase)));
+		float stream = mix(0.24, pow(0.5+0.5*cos(phase),5.0), fine);
+		float w = j==0 ? w0 : 1.0-w0;
+		if (immersion > 0.0) {
+			// Patches drawn from the same advected coordinates break up the
+			// bright layers at contact distance, instead of lifting all of
+			// the near-side flow to white after tonemapping.
+			vec2 q = flow*vec2(7.3,4.6) + vec2(35.0*lr+2.6*clump,2.9*lr) + layer*2.1;
+			float resolvable = 1.0-smoothstep(0.45,1.65,length(fwidth(q)));
+			stream_pockets += w*mix(0.52,noise2(q),resolvable);
+		}
+		grain += w*crease;
+		ridge += w*stream*(0.48+0.78*clump);
+		masking += w*clump;
+	}
+	float wing = abs(layer);
+	float tau = envelope*mix(1.04,0.405,wing)*(0.49+0.84*masking+0.65*ridge);
+	float alpha = 1.0-exp(-tau);
+	float boost = 1.0/(1.0-0.11*dot(cross(n,dir),vec3(0,0,1))/sqrt(rr));
+	float energy = 2.75*exp(-0.97*delta)+0.37*exp(-0.4*delta);
+	float channel = smoothstep(0.23,0.71,grain*0.63+masking*0.37);
+	float filament = (0.12+1.18*channel+1.80*ridge)*(0.39+0.86*masking);
+	float backlit = smoothstep(-0.25,0.58,-dir.z);
+	// Little contrast in the distant bent image; visibly warmer, structured
+	// material where the foredisk sweeps across the silhouette.
+	float milk = max(backlit,indirect ? 0.88 : 0.0);
+	vec3 hot = mix(vec3(1.12,0.86,0.60),vec3(1.075,0.994,0.897),milk);
+	vec3 cool = mix(vec3(0.70,0.38,0.18),vec3(0.77,0.73,0.67),milk);
+	vec3 source = mix(cool,hot,exp(-0.23*delta));
+	float emission = mix(filament,0.94+0.35*ridge,milk*0.77);
+	float trough = smoothstep(0.22,0.72,0.47*stream_pockets+0.32*grain+0.21*masking);
+	float near_energy = 0.043 + 0.38*trough + 0.19*ridge;
+	emission *= mix(1.0,near_energy,immersion);
+	source *= mix(vec3(1.0),mix(vec3(1.0,0.63,0.41),vec3(1.0,0.93,0.82),trough),immersion);
+	return vec4(source*energy*boost*boost*alpha*emission, alpha);
+}
+
+// At low incidence the direct image of the *foreground* is best evaluated
+// as an actual intersection: near the eye LUT encodings/angle wrapping
+// cannot describe a plane passing in front of the silhouetted horizon.
+// Only the far/bent images remain LUT samples in this limit.
+float grazing_fore(vec3 n) {
+	return 1.0-smoothstep(0.28,0.53,abs(n.z));
+}
+
+vec4 foreground(vec2 p, vec3 n, out float nearest) {
+	float ratio = observer_ratio*mix(0.20,0.94,smoothstep(0.152,0.235,observer_ratio));
+	float dist = 1.0/max(ratio,0.002);
+	vec3 eye = vec3(0.0,0.0,dist);
+	vec3 path = vec3(p*apparent,-dist);
+	float approach = dot(n,path);
+	float denom = (approach<0.0 ? -1.0 : 1.0)*max(abs(approach),0.00001);
+	float trans = 1.0;
+	vec3 light = vec3(0.0);
+	nearest = 0.0;
+	for(int k=-1; k<=1; k++) {
+		// The sunward and dark photospheres are separated by finite height.
+		// March in the actual order of intersection, for either disk face.
+		float layer = float(k)*(approach<0.0 ? -1.0 : 1.0);
+		float h = 0.040*layer;
+		float t = (h - dot(n,eye))/denom;
+		vec3 point = eye + t*path;
+		float r = max(length(point),0.001);
+		vec3 dir = point/r;
+		float d = 0.0;
+		vec4 surface = gas(dir,n,r,layer,false,true,d);
+		float visible = step(0.0005,t)*smoothstep(-0.08,0.08,dir.z);
+		light += surface.rgb*trans*visible;
+		trans *= 1.0 - surface.a*visible;
+		nearest = max(nearest,d*visible);
+	}
+	return vec4(light,1.0-trans);
 }
 
 vec4 disc(vec2 ray, vec3 n, float b, float face) {
-	// A small optical scale height makes the exactly edge-on view finite.
-	float phi = atan(-face*max(abs(n.z),0.042), dot(n.xy,ray));
-	phi = mod(phi,PI);
-	float opacity = 0.0;
-	float near_depth = 0.0;
-	vec3 near_image = emitter(ray,n,b,phi,opacity,near_depth);
-	float far_opacity = 0.0;
-	float far_depth = 0.0;
-	vec3 far_image = emitter(ray,n,b,phi+PI,far_opacity,far_depth);
-	return vec4(near_image + far_image*(1.0-opacity)*0.72,near_depth);
-}
-
-float bloom_radiance(float b, float phi) {
-	float r = orbit_radius(b, phi);
-	float outer = 1.0-smoothstep(2.7,5.8,r);
-	return smoothstep(1.13,1.38,r)*outer*exp(-0.93*max(r-1.32,0.0));
+	float nz = face*max(abs(n.z),0.042);
+	float ny = dot(n.xy,ray);
+	float phi = mod(atan(-nz,ny),PI);
+	float slope = ny*cos(phi)-nz*sin(phi);
+	float denom = max(abs(slope),0.03);
+	// The cone n·direction=H/r has analytic angle offsets. Sorting by
+	// increasing ray angle makes the foreground absorb the far stream.
+	float offset = asin(min(0.70,0.021/denom));
+	// Rotate the asymptotic ray frame towards this pixel's line of sight.
+	// With a finite camera distance the foreground disk opens into a real
+	// plane rather than staying a constant flat stripe at every zoom.
+	float opt_ratio = observer_ratio*mix(0.20,0.94,smoothstep(0.152,0.235,observer_ratio));
+	float ray_tilt = atan(b*apparent*opt_ratio);
+	float impact = b*inversesqrt(1.0+(b*b-1.0)*opt_ratio*opt_ratio);
+	float grazing = 1.0-smoothstep(0.13,0.75,abs(n.z));
+	vec3 light = vec3(0.0);
+	float transmission = 1.0;
+	float maxdepth = 0.0;
+	for (int img=0; img<2; img++) {
+		bool indirect = img==1;
+		float base = phi + float(img)*PI;
+		for (int k=-1; k<=1; k++) {
+			float angle = base + float(k)*offset;
+			float near = 0.0;
+			float layer = float(k)*sign(slope)*(indirect ? -1.0 : 1.0);
+			vec3 dir = vec3(ray*sin(angle),cos(angle));
+			float r = orbit_radius(impact,clamp(angle+ray_tilt,0.0,TAU));
+			vec4 surf = gas(dir,n,r,layer,indirect,false,near);
+			float valid = step(0.0003,angle)*step(angle+ray_tilt,TAU);
+			float front = indirect ? 0.0 : smoothstep(-0.08,0.08,dir.z);
+			valid *= 1.0-grazing_fore(n)*front;
+			// Emission behind the opaque horizon cannot leak through the
+			// silhouette just because a different sheet is in front of it.
+			valid *= mix(smoothstep(1.0,1.013,b),1.0,front);
+			// A higher-order ray peers through a grazing column of cooler gas.
+			// This optical-depth approximation intentionally leaves a restrained
+			// secondary arc, never an equally bright reflected copy.
+			float escape = indirect ? exp(-mix(0.85,3.55,grazing)) : 1.0;
+			light += surf.rgb*transmission*valid*escape;
+			transmission *= 1.0-surf.a*valid;
+			if (!indirect) { maxdepth=max(maxdepth,near*valid); }
+		}
+	}
+	return vec4(light,maxdepth);
 }
 
 void fragment() {
@@ -118,34 +226,17 @@ void fragment() {
 	} else {
 		images = mix(disc(ray,normal,b,-1.0),disc(ray,normal,b,1.0),w);
 	}
+	float foremost = 0.0;
+	vec4 fore = foreground(p,normal,foremost)*grazing_fore(normal);
+	images = vec4(fore.rgb+(1.0-fore.a)*images.rgb,max(images.a,foremost*grazing_fore(normal)));
 	float pix = clamp(fwidth(b),0.006,0.13);
 	float width = sqrt(0.009*0.009 + 0.42*pix*pix);
 	float thin_ring = exp(-pow((b-1.016)/width,2.0))*0.009/width;
 	float edge_on = sqrt(max(0.0,1.0-normal.z*normal.z));
-	// Local, low-energy lens glare only. It fades into the viewport, and
-	// is absent from the shadow core and outside this black hole's proxy.
-	vec2 vertical = normal.xy/max(length(normal.xy),0.001);
-	float height = abs(dot(p,vertical));
-	float reach = abs(dot(p,vec2(vertical.y,-vertical.x)));
-	float broad_glare = exp(-0.10*b*b)*smoothstep(0.95,1.42,b);
-	float long_glare = exp(-0.15*reach*reach-1.35*height*height)*smoothstep(0.99,1.55,b);
-	float blue_haze = (0.031*broad_glare+0.032*long_glare*edge_on);
-	float lens_veil = close_lens * smoothstep(0.96,1.16,b)
-		* (0.088*exp(-0.29*(b-1.05)*(b-1.05))
-		+ 0.035*exp(-0.052*b*b-0.52*height*height)*edge_on);
-	vec3 light = images.rgb + vec3(0.58,0.70,1.0)*(blue_haze+lens_veil);
-	// Approximate an optical spread of hot disk light with nearby samples of
-	// the same path table. A separate low-frequency layer softens sharp
-	// caustics without blurring the stellar field or the application UI.
-	if (b > 0.82 && b < 5.3) {
-		float phi = mod(atan(-max(abs(normal.z),0.042)*(normal.z < 0.0 ? -1.0 : 1.0),dot(normal.xy,ray)),PI);
-		float lobe = (bloom_radiance(b+0.22,phi)+bloom_radiance(max(0.04,b-0.22),phi))
-			+ 0.66*(bloom_radiance(b+0.28,phi+PI)+bloom_radiance(max(0.04,b-0.28),phi+PI));
-		float near_crossing = smoothstep(0.07,0.19,abs(normal.z));
-		float symmetric_fade = mix(0.30,1.0,near_crossing);
-		light += vec3(0.90,0.91,1.0)*mix(0.225,0.38,close_lens)*lobe*symmetric_fade*smoothstep(0.93,1.08,b);
-	}
-	light += vec3(0.96,0.96,1.0)*thin_ring*(0.014+0.055*edge_on);
+	// Radiance only. Source-dependent scatter is a camera operation, not a
+	// tint of the horizon or a glow around stars painted into this material.
+	vec3 light = images.rgb;
+	light += vec3(1.0,0.96,0.87)*thin_ring*(0.003+0.006*edge_on);
 	float dz = images.a*world_radius;
 	// A near-side disk crossing is in front of the opaque silhouette. Keep
 	// its soft tail on the nearer side of the shadow depth instead of

@@ -93,6 +93,9 @@ var shown_angles := Vector2.ZERO
 var shown_distance := 18.0
 var shown_frame := Vector3.ZERO
 var art_clock_us := 0
+var black_hole_psf_enabled := true
+var black_hole_psf_rect: ColorRect
+var black_hole_psf_material: ShaderMaterial
 
 func _ready() -> void:
 	var env = WorldEnvironment.new()
@@ -161,7 +164,53 @@ func _ready() -> void:
 	grid_node = MeshInstance3D.new()
 	add_child(grid_node)
 	make_grid()
+	_build_black_hole_psf()
 	update_camera()
+
+# This canvas is INSIDE the 3-D subviewport; the outer desktop viewport
+# composites chat later. It samples resolved scene colour, not the opaque-only
+# spatial screen texture, which would miss the transparent disk.
+func _build_black_hole_psf() -> void:
+	black_hole_psf_material = ShaderMaterial.new()
+	black_hole_psf_material.shader = preload("res://shaders/black_hole_camera_psf.gdshader")
+	black_hole_psf_rect = ColorRect.new()
+	black_hole_psf_rect.name = "BlackHoleLensScatter"
+	black_hole_psf_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	black_hole_psf_rect.material = black_hole_psf_material
+	black_hole_psf_rect.hide()
+	add_child(black_hole_psf_rect)
+
+func set_black_hole_psf_enabled(enabled: bool) -> void:
+	black_hole_psf_enabled = enabled
+	_update_black_hole_psf()
+
+func _update_black_hole_psf() -> void:
+	if black_hole_psf_rect == null: return
+	black_hole_psf_rect.hide()
+	if not black_hole_psf_enabled or sim == null or focus_id < 0 or focus_id >= mini(bodies_visual.size(), sim.bodies.size()): return
+	if sim.mode not in ["orbit", "three_body"] or sim.bodies[focus_id].get("kind") != "black_hole": return
+	var hole: Node3D = bodies_visual[focus_id]
+	var disk := hole.get_node_or_null("AccretionEmission") as MeshInstance3D
+	if disk == null or not disk.is_visible_in_tree(): return
+	var center_world := hole.global_position
+	if camera.is_position_behind(center_world): return
+	var center_px := camera.unproject_position(center_world)
+	var radius_px := center_px.distance_to(camera.unproject_position(center_world + camera.global_basis.x * visual_radius(focus_id)))
+	if radius_px <= 3.0: return
+	var viewport_rect := get_viewport().get_visible_rect()
+	var box := Rect2(center_px,Vector2.ZERO).grow(ceilf(radius_px * 8.25)).intersection(viewport_rect)
+	if not box.has_area(): return
+	black_hole_psf_rect.position = box.position
+	black_hole_psf_rect.size = box.size
+	black_hole_psf_material.set_shader_parameter("source_center_px", center_px)
+	black_hole_psf_material.set_shader_parameter("shadow_px", radius_px)
+	# Only a frame-filling source justifies the veiling wings of the lens.
+	# Keep the wide shot crisp; interpolation avoids a jump during a dolly.
+	var proximity := smoothstep(0.09, 0.175, radius_px / maxf(1.0,viewport_rect.size.y))
+	var wing_px := radius_px * lerpf(0.31,0.57,proximity)
+	black_hole_psf_material.set_shader_parameter("lens_width_px", clampf(wing_px,2.0,maxf(3.0,viewport_rect.size.y*0.112)))
+	black_hole_psf_material.set_shader_parameter("gain", lerpf(0.42,1.32,proximity) * smoothstep(3.0,12.0,radius_px))
+	black_hole_psf_rect.show()
 
 func _process(_delta: float) -> void:
 	# Wall time, independent of simulation speed/pause; reset to a local origin for shader precision.
@@ -1616,6 +1665,7 @@ func update_camera() -> void:
 	camera.rotate_object_local(Vector3.UP, shown_frame.x)
 	camera.rotate_object_local(Vector3.RIGHT, shown_frame.y)
 	camera.rotate_object_local(Vector3.BACK, shown_frame.z)
+	_update_black_hole_psf()
 	_update_earth_locator()
 	# Close celestial views are photographic, not path overlays. The real
 	# history keeps sampling; it is fully visible in the overview.
@@ -1626,6 +1676,7 @@ func interrupt_flight() -> void:
 	if flight_start_us >= 0: release_view()
 
 func release_view() -> void:
+	if black_hole_psf_rect != null: black_hole_psf_rect.hide()
 	if flight_start_us < 0 and focus_id < 0 and not earth_moon_composed and pair_mode.is_empty(): return
 	_clear_pair()
 	flight_start_us = -1
