@@ -211,6 +211,8 @@ func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 	if copy != body:
 		stage(tx, "modify_property")
 		sim.bodies[id] = copy
+		if prop == "position" and app is Node and app.get("lab") != null:
+			app.lab.edit_encounter.watch(int(copy.uid))
 		sim.rebaseline()
 		app.refresh_celestial_after_edit()
 	return {"ok": true, "id": id, "uid": before.uid, "name": before.name, "property": prop, "value": a.value,

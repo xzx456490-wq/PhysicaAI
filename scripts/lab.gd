@@ -11,6 +11,7 @@ const COLORS = [Color("f8bf78"), Color("65e1da"), Color("9c9fff"), Color("ed93c5
 const OVERVIEW_PLANET_MAG := 920.0
 const OVERVIEW_STAR_STYLE := 0.66
 const ORBIT_COLORS = [Color("e3a46d"), Color("70c5f4"), Color("d39377"), Color("eecca0"), Color("87ccb8"), Color("aba399"), Color("f1d492"), Color("8cdbde"), Color("81aefb"), Color("c4c4bb")]
+var edit_encounter = preload("res://scripts/solar_edit_encounter.gd").new()
 var sim
 var camera: Camera3D
 var object_root: Node3D
@@ -24,6 +25,8 @@ const BodyPowderShader = preload("res://shaders/sandbox_body_powder.gdshader")
 const BODY_POWDER_POINTS := 216
 var powder_sources: Dictionary = {} # UID -> latest genuine fragmentation record
 var powder_revision := -1
+const CaptureInfall = preload("res://scripts/solar_capture_fx.gd")
+const StellarContact = preload("res://scripts/solar_stellar_impact_fx.gd")
 var impact_effects: Array = []
 var impact_demo_lighting := false
 var last_impact_id := 0
@@ -97,6 +100,8 @@ var black_hole_psf_enabled := true
 var black_hole_psf_rect: ColorRect
 var black_hole_psf_material: ShaderMaterial
 
+var moon_locator := preload("res://scripts/solar_moon_locator.gd").new()
+
 func _ready() -> void:
 	var env = WorldEnvironment.new()
 	var settings = Environment.new()
@@ -161,10 +166,15 @@ func _ready() -> void:
 	trail_node.material_override = trail_material
 	add_child(trail_node)
 	_build_earth_locator()
+	edit_encounter.name = "PositionEditRuler"
+	edit_encounter.lab = self
+	edit_encounter.hide()
+	add_child(edit_encounter)
 	grid_node = MeshInstance3D.new()
 	add_child(grid_node)
 	make_grid()
 	_build_black_hole_psf()
+	add_child(moon_locator)
 	update_camera()
 
 # This canvas is INSIDE the 3-D subviewport; the outer desktop viewport
@@ -348,7 +358,7 @@ func _disc_radius_at(id: int, ids: Vector2i, pair_scale: float, gallery: float, 
 		wanted = lerpf(wanted, physical * OVERVIEW_PLANET_MAG, planet_amount)
 	else:
 		wanted *= lerpf(1.0, OVERVIEW_STAR_STYLE if b.get("kind") == "star" else 3.3, gallery)
-	return _safe_disc_radius(id, ids, wanted)
+	return _safe_disc_radius(id, ids, edit_encounter.draw_radius(id, physical, wanted))
 
 func close_radius(id: int) -> float:
 	var ids := _earth_moon_ids()
@@ -707,6 +717,7 @@ func setup() -> void:
 	update_camera()
 
 func rebuild_visuals() -> void:
+	edit_encounter.clear()
 	_reset_impacts()
 	powder_sources.clear()
 	powder_revision = -1
@@ -1030,6 +1041,10 @@ func impact_demo_view(center_au: Array, width_au: float, heading: float = 0.0) -
 	return true
 
 func _reset_impacts() -> void:
+	for child in get_children():
+		if child.get_script() == StellarContact:
+			child.hide()
+			child.queue_free()
 	for effect in impact_effects:
 		if is_instance_valid(effect.node):
 			effect.node.visible = false
@@ -1091,8 +1106,16 @@ func _impact_spray(parent: Node3D, label: String, shader: Shader, count: int, ra
 func _draw_impact(event: Dictionary, now: int) -> void:
 	var id := int(event.event_id)
 	var kind: String = event.type
-	# The solver has a capture threshold but no accretion/jet/radiation model.
-	if kind=="capture": return
+	# Presentation only: neither optical layer alters the measured event.
+	if kind=="capture":
+		CaptureInfall.show_event(self,event)
+		return
+	if StellarContact.accepts(self,event):
+		_clear_post_merge_star_eye(event)
+		var surface_fx = StellarContact.new()
+		add_child(surface_fx)
+		surface_fx.start(self,event,now)
+		return
 	var center: Vector3 = Simulation.vector(event.get("contact_position",event.position))*WORLD_PER_AU
 	var normal := Simulation.vector(event.get("contact_normal",[0.0,0.0,0.0])).normalized()
 	var approach := Simulation.vector(event.get("impact_direction",[0.0,0.0,0.0])).normalized()
@@ -1160,6 +1183,21 @@ func _draw_impact(event: Dictionary, now: int) -> void:
 		expired.node.visible=false
 		expired.node.queue_free()
 
+# When a close neighbor disappears at real contact, the old safe-display
+# clamp may release the surviving star's larger disk in a single frame.
+# Keep the same view if outside it. If the camera is inside, restore an
+# ordinary focus distance along the same bearing (never move a body).
+func _clear_post_merge_star_eye(event: Dictionary) -> void:
+	if focus_id < 0 or focus_id >= mini(sim.bodies.size(),bodies_visual.size()): return
+	if int(sim.bodies[focus_id].get("uid",-1)) != int(event.get("survivor_uid",-2)): return
+	var radius := visual_radius(focus_id)
+	var center: Vector3 = bodies_visual[focus_id].global_position
+	if radius <= 0.0 or camera.global_position.distance_to(center) > radius+camera.near: return
+	target = bodies_visual[focus_id].position
+	distance = maxf(distance, radius*3.8)
+	skip_flight()
+	update_camera()
+
 func _update_impacts(now: int) -> void:
 	impact_clock=now
 	for i in range(impact_effects.size()-1,-1,-1):
@@ -1195,6 +1233,7 @@ func update_visuals() -> void:
 	grid_node.position.y = 0.065 if sim.mode == "rigid" else 0.0
 	if sim.mode in ["orbit", "three_body"]:
 		_sync_body_nodes()
+		edit_encounter.refresh()
 		var remove_teleport := false
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
 			var new_position := Simulation.vector(sim.bodies[i].p) * 5.0
@@ -1750,6 +1789,7 @@ func handle_solar_navigation(event: InputEvent) -> bool:
 						dragging = false
 						return true
 					if mode == "orbit" and not left_moved:
+						if moon_locator.activate(event.position): return true
 						pick(event.position)
 						if selected_id < 0: release_view()
 				return true
