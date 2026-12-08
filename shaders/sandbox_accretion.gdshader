@@ -10,6 +10,7 @@ render_mode unshaded, cull_disabled, blend_add, depth_draw_never, shadows_disabl
 // far sheet forward through an opaque photosphere.
 uniform sampler2D opaque_depth : hint_depth_texture, repeat_disable, filter_nearest;
 uniform sampler2D light_lut : filter_linear, repeat_disable;
+uniform float optical_depth_factor = 1.0;
 uniform float visual_time = 0.0;
 uniform float shadow_radius = 1.0;
 varying vec3 axis_n;
@@ -239,7 +240,10 @@ void fragment() {
 	float front_z = vp.z / vp.w;
 	vec3 to_eye = normalize(VIEW);
 	vec3 center = (VIEW_MATRIX * MODEL_MATRIX[3]).xyz;
-	float stop_z = frame_depth > 0.0 ? ((front_z - VERTEX.z) / max(0.000001, to_eye.z))
+	// The opaque buffer is in displayed camera depth. Map its stop back to
+	// the same uncompressed optical coordinates used by every LUT layer.
+	float stop_eye_z = optical_depth_factor < 1.0 ? center.z + (front_z-center.z)/optical_depth_factor : front_z;
+	float stop_z = frame_depth > 0.0 ? ((stop_eye_z - VERTEX.z) / max(0.000001, to_eye.z))
 		* dot(to_eye, normalize(-center)) / max(1e-20, world_radius) : -1e12;
 	// Our opaque sphere is the proxy for the lensed silhouette, not an
 	// intervening object. Keep curved paths when depth matches its own skin.
@@ -248,7 +252,8 @@ void fragment() {
 	float det = world_radius * world_radius - dot(q,q);
 	if (det >= 0.0) {
 		float sh_z = line.z * (dot(center,line) - sqrt(det));
-		if (abs(front_z - sh_z) < max(world_radius * 0.007, abs(sh_z) * 0.000001)) {
+		if (optical_depth_factor < 1.0) { sh_z = mix(center.z,sh_z,optical_depth_factor); }
+		if (abs(front_z - sh_z) < max(world_radius * 0.007 * optical_depth_factor, abs(sh_z) * 0.000001)) {
 			stop_z = -1e12;
 		}
 	}
@@ -280,7 +285,9 @@ void fragment() {
 	}
 	dz = min(dz,length(VERTEX)*0.83);
 	light += vec3((hash2(FRAGCOORD.xy)-0.5)*0.007)*smoothstep(0.022,0.075,dot(light,vec3(0.2126,0.7152,0.0722)));
-	vec4 clip = PROJECTION_MATRIX * vec4(VERTEX + normalize(VIEW)*dz,1.0);
+	vec3 ordered = VERTEX + normalize(VIEW)*dz;
+	if (optical_depth_factor < 1.0) { ordered.z = mix(center.z,ordered.z,optical_depth_factor); }
+	vec4 clip = PROJECTION_MATRIX * vec4(ordered,1.0);
 	DEPTH = clamp(clip.z/clip.w,0.0,1.0);
 	ALBEDO = max(light,vec3(0.0));
 	ALPHA = (1.0-smoothstep(5.65,6.98,b));

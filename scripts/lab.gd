@@ -1608,7 +1608,7 @@ func _follow_map_amount(eye_distance: float) -> float:
 	var finish := maxf(FOLLOW_MAP_DISTANCE_AU*WORLD_PER_AU,start*maxf(2.0,pow(growth,1.52)))
 	return smoothstep(log(start),log(finish),log(maxf(start,eye_distance)))
 
-func apply_overview_style(amount: float, planet_amount: float, _eye: Vector3) -> void:
+func apply_overview_style(amount: float, planet_amount: float, eye: Vector3, defer_optics := false) -> void:
 	if not is_equal_approx(shown_overview_amount, amount):
 		overview_sky.set_shader_parameter("overview_light", amount)
 		trail_material.set_shader_parameter("overview_glow", amount)
@@ -1656,8 +1656,61 @@ func apply_overview_style(amount: float, planet_amount: float, _eye: Vector3) ->
 			var submitted_marker: bool = sim.paused and (uid == _last_placed_uid or (_is_solar_dragging() and uid == _alt_drag_uid))
 			_point_tracer(i,(radius <= 0.0 or hole_locator) and not submitted_marker,radius if hole_locator else 0.0)
 			if radius > 0.0: bodies_visual[i].scale = Vector3.ONE * (radius / base)
+		if not defer_optics: _update_encounter_optical_depth(eye,camera.basis.z)
 		_update_moon_lod(ids,earth_amount)
 		placement_cue.refresh(self)
+
+# In the map a perfectly separated hole can sit *inside* a magnified star.
+# Keep both true centres and the photographic XY projection; spend only their
+# illustrated depth thickness when the volumes would otherwise intersect.
+# The ratio is 1 outside an overlapping pair, for an actual physical contact,
+# or when the observer is immersed. Several close partners take the tightest
+# bound; ordinary bodies never have their materials, coordinates or sizes set.
+func _update_encounter_optical_depth(eye: Vector3, view_back: Vector3) -> void:
+	var stars: Array[int] = []
+	var holes: Array[int] = []
+	var count := mini(sim.bodies.size(),bodies_visual.size())
+	for i in count:
+		match String(sim.bodies[i].get("kind","")):
+			"star": stars.append(i)
+			"black_hole": holes.append(i)
+	var factors := {}
+	for h in holes:
+		var hole: MeshInstance3D = bodies_visual[h]
+		var rh := visual_radius(h)
+		if rh <= 0.0: continue
+		for i in stars:
+			var star: MeshInstance3D = bodies_visual[i]
+			var rs := visual_radius(i)
+			if rs <= 0.0: continue
+			var sep := star.position.distance_to(hole.position)
+			var extent := rs + 7.15 * rh # support of the finite emitting gas
+			if sep >= extent: continue
+			var material_contact := (float(sim.bodies[i].get("physical_radius",0.0)) + float(sim.bodies[h].get("physical_radius",0.0))) * WORLD_PER_AU
+			var detached := smoothstep(material_contact, maxf(1e-12,2.0*material_contact),sep)
+			var exterior := smoothstep(1.10,1.7,minf(eye.distance_to(star.position)/rs,eye.distance_to(hole.position)/rh))
+			# Oblique views have even less *line-of-sight* separation to
+			# spend. Use the magnitude continuously, never a signed front/
+			# back order switch. Keep each solid's real physical thickness.
+			var crowd := 1.0-smoothstep(0.88,1.0,sep/extent)
+			var axial := absf((hole.position-star.position).dot(view_back))
+			var ratio := clampf(axial/extent,0.0,1.0)
+			var f := lerpf(1.0,maxf(0.0001,ratio*lerpf(0.80,1.0,ratio)),detached*exterior*crowd)
+			var physical_s := float(sim.bodies[i].get("physical_radius",0.0))*WORLD_PER_AU
+			var physical_h := float(sim.bodies[h].get("physical_radius",0.0))*WORLD_PER_AU
+			factors[i] = minf(float(factors.get(i,1.0)),maxf(physical_s/rs,f))
+			factors[h] = minf(float(factors.get(h,1.0)),maxf(physical_h/rh,f))
+	for i in stars + holes:
+		var node: MeshInstance3D = bodies_visual[i]
+		var f := float(factors.get(i,1.0))
+		if is_equal_approx(float(node.get_meta("optical_depth_factor",1.0)),f): continue
+		node.set_meta("optical_depth_factor",f)
+		var solid := node.material_override as ShaderMaterial
+		if solid != null: solid.set_shader_parameter("optical_depth_factor",f)
+		var disk := node.get_node_or_null("AccretionEmission") as MeshInstance3D
+		if disk != null:
+			var gas := disk.material_override as ShaderMaterial
+			if gas != null: gas.set_shader_parameter("optical_depth_factor",f)
 
 # The ordinary far chart has no lunar substitute. Fade a distant Moon by
 # VIEW scale only, never because the real Earth–Moon spacing changed.
@@ -1996,7 +2049,7 @@ func update_camera() -> void:
 	var follow_map := _follow_map_amount(view_scale_distance)
 	gallery = maxf(gallery,follow_map)
 	planet_amount = maxf(planet_amount,follow_map)
-	apply_overview_style(gallery, planet_amount, shown_pivot + ray * shown_distance)
+	apply_overview_style(gallery, planet_amount, shown_pivot + ray * shown_distance,true)
 	_clear_earth_moon_eye(ray)
 	# Keep the eye representably outside a microscopic focus target when
 	# its world origin is many AU away on a float32 desktop build. This is
@@ -2019,6 +2072,7 @@ func update_camera() -> void:
 	camera.rotate_object_local(Vector3.UP, shown_frame.x)
 	camera.rotate_object_local(Vector3.RIGHT, shown_frame.y)
 	camera.rotate_object_local(Vector3.BACK, shown_frame.z)
+	if sim != null and sim.mode == "orbit": _update_encounter_optical_depth(eye,camera.basis.z)
 	if _orbit_origin_changed:
 		_orbit_origin_changed = false
 		_refresh_translated_optics()
