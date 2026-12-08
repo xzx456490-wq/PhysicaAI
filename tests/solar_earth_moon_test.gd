@@ -5,6 +5,7 @@ var app
 var failures := 0
 var runs := 0
 var min_gap := INF
+var drawn_pairs := 0
 var max_center_delta := 0.0
 var first_violation: Dictionary = {}
 
@@ -41,11 +42,20 @@ func normal_geometry(tag: String) -> Dictionary:
 	var moon: Node3D = app.lab.bodies_visual[m]
 	var dc := maxf(earth.global_position.distance_to(S.vector(app.sim.bodies[e].p)*5.0), moon.global_position.distance_to(S.vector(app.sim.bodies[m].p)*5.0))
 	var actual_gap := earth.global_position.distance_to(moon.global_position) - envelope(earth,earth.global_position) - envelope(moon,moon.global_position)
-	var info := {"view":tag,"gap_world":actual_gap,"center_delta":dc}
+	var both_drawn := earth.is_visible_in_tree() and moon.is_visible_in_tree()
+	# An unresolved satellite may intentionally have no drawn surface in the
+	# system view. Never exempt a hidden Earth, a settled local close-up, a
+	# resolved pair, or the physical centres, even on the frame that changes LOD.
+	var free_wide: bool = app.lab.focus_id < 0 and not app.lab.earth_moon_composed and app.lab.pair_mode.is_empty() and app.lab.camera.global_position.distance_to(earth.global_position)>earth.global_position.distance_to(moon.global_position)*8.0
+	var moon_may_be_hidden: bool = app.lab.overview_composed or app.lab.flight_start_us>=0 or free_wide
+	var visible_ok := earth.is_visible_in_tree() and (both_drawn or moon_may_be_hidden)
+	var info := {"view":tag,"gap_world":actual_gap if both_drawn else null,"center_delta":dc,"both_drawn":both_drawn,"visibility_ok":visible_ok}
 	max_center_delta = maxf(max_center_delta, dc)
-	min_gap = minf(min_gap, actual_gap)
+	if both_drawn:
+		drawn_pairs += 1
+		min_gap = minf(min_gap, actual_gap)
 	runs += 1
-	if (actual_gap < -1e-6 or dc > 1e-5 or not is_finite(actual_gap)) and first_violation.is_empty():
+	if (not visible_ok or (both_drawn and actual_gap < -1e-6) or dc > 1e-5 or not is_finite(actual_gap)) and first_violation.is_empty():
 		first_violation = info.duplicate(true)
 	return info
 
@@ -66,7 +76,7 @@ func paired_projection() -> Dictionary:
 	var moon_r := maxf(moon_px.distance_to(camera.unproject_position(moon.global_position + axis * envelope(moon, moon.global_position))), moon_px.distance_to(camera.unproject_position(moon.global_position - axis * envelope(moon, moon.global_position))))
 	var bounds := camera.get_viewport().get_visible_rect()
 	return {"gap_px":earth_px.distance_to(moon_px)-earth_r-moon_r,
-		"inside":bounds.has_point(earth_px) and bounds.has_point(moon_px) and not camera.is_position_behind(earth.global_position) and not camera.is_position_behind(moon.global_position)}
+		"inside":earth.is_visible_in_tree() and moon.is_visible_in_tree() and bounds.has_point(earth_px) and bounds.has_point(moon_px) and not camera.is_position_behind(earth.global_position) and not camera.is_position_behind(moon.global_position)}
 
 func run() -> void:
 	app = load("res://main.tscn").instantiate()
@@ -74,7 +84,7 @@ func run() -> void:
 	app.run_tool("set_paused", {"paused":true}, false)
 	var frozen: Dictionary = app.sim.snapshot()
 	var launch := normal_geometry("startup")
-	ck(launch.get("gap_world",-1)>0.0,"startup Earth cloud/atmosphere and Moon do not intersect",launch)
+	ck(launch.get("visibility_ok",false) and (not launch.both_drawn or launch.gap_world>0.0),"startup draws no intersecting Earth/Moon shells",launch)
 	app.submit_chat("/总览")
 	await settle("overview transition + settled")
 	app.submit_chat("/聚焦 地球")
@@ -128,7 +138,7 @@ func run() -> void:
 		normal_geometry("real Moon phase")
 		phases += 1
 	ck(phases==53,"tested one real lunar orbit worth of geometry",{"steps":phases,"sim_days":app.sim.time*365.25})
-	ck(first_violation.is_empty() and runs >= 160 and min_gap > 0.0 and max_center_delta <= 1e-5,"no mesh-shell overlap or position relocation over all captured views",{"samples":runs,"min_gap":min_gap,"max_center_delta":max_center_delta,"first_violation":first_violation})
+	ck(first_violation.is_empty() and runs >= 160 and drawn_pairs>=53 and min_gap > 0.0 and max_center_delta <= 1e-5,"no mesh-shell overlap or position relocation over all captured views",{"samples":runs,"both_drawn":drawn_pairs,"min_gap":min_gap,"max_center_delta":max_center_delta,"first_violation":first_violation})
 	# Now explicitly request a physical intersection and resume the same simulation.
 	var issue: Dictionary = app.run_tool("modify_property",{"name":"地球","property":"radius_km","value":500000.0,"mass_policy":"constant_mass"},false)
 	var n: int = app.sim.bodies.size()
