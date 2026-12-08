@@ -17,8 +17,22 @@ func _initialize():
 	if not preview.ok: quit(1); return
 	check("live snapshot and topology untouched",sim.snapshot()==before and Tx.is_current(sim,preview))
 	var pub: Dictionary=preview.public
-	check("both branches cover full requested year",pub.complete and absf(pub.before.elapsed_days-365.25)<1e-7 and absf(pub.after.elapsed_days-365.25)<1e-7,pub.summary)
-	check("shrinking Sun alters gravity and Earth trajectory",pub.before.end_distance_au<1.03 and pub.after.end_distance_au>4.0 and pub.end_divergence_au>1,pub.end_divergence_au)
+	var full_year: bool = pub.complete and absf(pub.before.elapsed_days-365.25)<1e-7 and absf(pub.after.elapsed_days-365.25)<1e-7
+	check("both branches cover full requested year",full_year,pub.summary)
+	if not full_year:
+		# An exhausted budget returns a valid partial result, but there is no
+		# comparable endpoint. Quit here instead of comparing a number to Nil.
+		quit(1)
+		return
+	var before_end = pub.before.get("end_distance_au")
+	var after_end = pub.after.get("end_distance_au")
+	var divergence = pub.get("end_divergence_au")
+	var has_endpoints: bool = (before_end is float or before_end is int) and (after_end is float or after_end is int) and (divergence is float or divergence is int)
+	check("shrinking Sun alters gravity and Earth trajectory",has_endpoints and before_end<1.03 and after_end>4.0 and divergence>1,
+		divergence if has_endpoints else {"before_end_distance_au":before_end,"after_end_distance_au":after_end,"end_divergence_au":divergence})
+	if not has_endpoints:
+		quit(1)
+		return
 	check("all samples are actual paired initial-relative tracks",preview.before_path.size()==121 and preview.after_path.size()==121 and preview.before_path[0]==preview.after_path[0] and preview.before_times_days[0]==0 and absf(preview.after_times_days[-1]-365.25)<1e-7)
 	check("atomic commit candidate is edited epoch, not forecast endpoint",preview.edited_snapshot.time==before.time and absf(preview.edited_snapshot.bodies[0].m-0.1)<1e-12 and absf(preview.edited_snapshot.bodies[0].physical_radius/before.bodies[0].physical_radius-pow(0.1,1.0/3.0))<1e-12)
 	# Independent integration step schedule for the edited Earth–Sun separation.
