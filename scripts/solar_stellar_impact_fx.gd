@@ -14,35 +14,106 @@ var born := 0
 var materials: Array[ShaderMaterial] = []
 var annotation: Note
 var caption := ""
+var source_name := ""
+var target_name := ""
 var event_id := -1
 var status := ""
 var phase := 0.0
 
 class Note extends Node2D:
+	const HIT_SIZE := 15
+	const NAME_SIZE := 13
+	const LINE_GAP := 8.0
 	var pin := Vector2.ZERO
 	var elbow := Vector2.ZERO
-	var text_origin := Vector2.ZERO
+	var leader_end := Vector2.ZERO
+	var hit_box := Rect2()
+	var name_box := Rect2()
+	var hit_line := ""
+	var target_name := ""
 	var caption := ""
 	var opacity := 1.0
+	var resolved_pin := false
 	var unresolved := false
 	var phase := 0.0
 	var face: Font
+
+	func arrange(view: Rect2, projected: Vector2, center: Vector2, radius: float) -> void:
+		pin = projected
+		# Match the existing small margins and reserve room for the bottom chat.
+		var safe := view.grow(-16.0)
+		safe.size.y -= minf(76.0,safe.size.y*0.22)
+		var hit_h := ceilf(face.get_height(HIT_SIZE))
+		var name_h := ceilf(face.get_height(NAME_SIZE))
+		var hit_w := ceilf(face.get_string_size(hit_line,HORIZONTAL_ALIGNMENT_LEFT,-1,HIT_SIZE).x)
+		var name_w := ceilf(face.get_string_size(target_name,HORIZONTAL_ALIGNMENT_LEFT,-1,NAME_SIZE).x)
+		var extent := Vector2(maxf(hit_w,name_w),hit_h+LINE_GAP+name_h).min(safe.size)
+		# Only the status text uses an edge-proximate layout reference for an
+		# off-screen contact. The true projected position is never clamped.
+		var edge := projected.clamp(safe.position,safe.end)
+		var reference := projected if resolved_pin else edge
+		var preferred := (edge-center).normalized() if resolved_pin else (safe.get_center()-edge).normalized()
+		var best := Rect2(safe.position,extent)
+		var best_score := INF
+		for dir in [Vector2.RIGHT,Vector2.LEFT,Vector2.UP,Vector2.DOWN,
+				Vector2(1,-1),Vector2(-1,-1),Vector2(1,1),Vector2(-1,1)]:
+			var axis: Vector2 = dir
+			var along := axis.normalized()
+			var centered := edge-extent*0.5
+			var corners := [centered+axis*(extent*0.5+Vector2(32,27))]
+			if resolved_pin and radius > 13.0:
+				# Consider the nearest clear sky outside the photosphere too.
+				# Keep the shorter in-disc option for very tight close-ups.
+				var half_width := (extent*0.5).dot(along.abs())
+				var reach := radius+12.0+half_width-(edge-center).dot(along)
+				if reach > 0.0 and reach < 240.0: corners.append(centered+along*reach)
+			for candidate: Vector2 in corners:
+				var box := Rect2(candidate.clamp(safe.position,safe.end-extent),extent)
+				var near_pin := reference.clamp(box.position,box.end)
+				var near_disc := center.clamp(box.position,box.end)
+				var clearance := reference.distance_to(near_pin)
+				# Prefer the side of the strike, off the bright disc, without making
+				# the line arbitrarily long. At a viewport edge choose another side.
+				var score := clearance+maxf(0.0,22.0-clearance)*8.0+maxf(0.0,clearance-155.0)*3.0
+				score += minf(200.0,maxf(0.0,radius+7.0-center.distance_to(near_disc)))*1.55
+				score += candidate.distance_to(box.position)*0.25-along.dot(preferred)*15.0
+				if score < best_score:
+					best_score = score
+					best = box
+		hit_box = Rect2(best.position,Vector2(minf(hit_w,best.size.x),hit_h))
+		name_box = Rect2(best.position+Vector2(0,hit_h+LINE_GAP),Vector2(minf(name_w,best.size.x),name_h))
+		# End the path before the text outline. Pick a side nearest the actual
+		# point so the leader never runs through either line of the caption.
+		var padded := best.grow(8.0)
+		var end := projected.clamp(padded.position,padded.end)
+		leader_end = end
+		var step := (projected-end)*0.5
+		elbow = end+(Vector2(clampf(step.x,-12,12),0) if end.x != projected.x else Vector2(0,clampf(step.y,-12,12)))
+
 	func _draw() -> void:
-		if opacity < 0.01 or face == null: return
+		if opacity < 0.01 or face == null or not hit_box.has_area(): return
 		var tint := Color(1.0,0.79,0.45,opacity)
 		var dark := Color(0.035,0.018,0.014,0.88*opacity)
-		draw_line(pin,elbow,dark,3.0,true)
-		draw_line(pin,elbow,tint,1.0,true)
-		if unresolved:
-			# Screen-space event punctuation (not a scaled physical plasma cloud).
-			var r := 6.0 + 7.0*(1.0-exp(-phase*8.0))
-			for k in 2:
-				var angle := k * PI - 0.36
-				draw_arc(pin,r,angle,angle+0.82,12,dark,3.0,true)
-				draw_arc(pin,r,angle,angle+0.82,12,tint,1.1,true)
-		draw_circle(pin,1.8,tint)
-		draw_string_outline(face,text_origin,caption,HORIZONTAL_ALIGNMENT_LEFT,-1,15,4,dark)
-		draw_string(face,text_origin,caption,HORIZONTAL_ALIGNMENT_LEFT,-1,15,Color(1.0,0.89,0.68,opacity))
+		if resolved_pin:
+			for width: float in [3.0,1.0]:
+				var ink := dark if width > 1.0 else tint
+				draw_line(pin,elbow,ink,width,true)
+				draw_line(elbow,leader_end,ink,width,true)
+			if unresolved:
+				# Screen-space punctuation, not a scaled physical plasma cloud.
+				var r := 6.0+7.0*(1.0-exp(-phase*8.0))
+				for k in 2:
+					var angle := k*PI-0.36
+					draw_arc(pin,r,angle,angle+0.82,12,dark,3.0,true)
+					draw_arc(pin,r,angle,angle+0.82,12,tint,1.1,true)
+			draw_circle(pin,1.8,tint)
+		_draw_caption(hit_line,hit_box,HIT_SIZE,Color(1.0,0.89,0.68,opacity),dark)
+		_draw_caption(target_name,name_box,NAME_SIZE,Color(0.87,0.86,0.81,opacity),dark)
+
+	func _draw_caption(value: String, box: Rect2, size: int, fill: Color, outline: Color) -> void:
+		var baseline := box.position+Vector2(0,face.get_ascent(size))
+		draw_string_outline(face,baseline,value,HORIZONTAL_ALIGNMENT_LEFT,box.size.x,size,4,outline)
+		draw_string(face,baseline,value,HORIZONTAL_ALIGNMENT_LEFT,box.size.x,size,fill)
 
 static func accepts(scene, e: Dictionary) -> bool:
 	if e.get("type") != "merge" or int(e.get("event_id",0)) <= 0: return false
@@ -68,7 +139,9 @@ func start(scene, e: Dictionary, clock: int) -> void:
 	var ratio := clampf(float(e.get("coupled_energy",0.0)) / maxf(1e-30,float(e.get("binding_estimate",0.0))),0.0,2.0)
 	# Monotone compressed range, not a physical luminosity or plume-size prediction.
 	strength = clampf(log(1.0+ratio*1e6)/log(2e6+1.0),0.0,1.0)
-	caption = "%s 撞入 %s" % [str(e.get("removed","天体")).left(16),str(e.get("survivor","恒星")).left(16)]
+	source_name = str(e.get("removed","天体")).left(16)
+	target_name = str(e.get("survivor","恒星")).left(16)
+	caption = "%s 撞入 %s" % [source_name,target_name]
 	var peers: Array = []
 	for item in lab.get_children():
 		if item != self and item.get_script() == get_script() and not item.is_queued_for_deletion():
@@ -181,36 +254,30 @@ func present_at(clock: int) -> void:
 	for mat in materials: mat.set_shader_parameter("phase",phase)
 	if not is_instance_valid(annotation) or not annotation.visible: return
 	var cam: Camera3D = lab.camera
-	var size_px := cam.get_viewport().get_visible_rect().size
-	if size_px.x < 30.0 or size_px.y < 30.0: return
-	var spot := global_position + normal*radius*1.012
+	var view := cam.get_viewport().get_visible_rect()
+	if view.size.x < 96.0 or view.size.y < 112.0: return
+	var spot := global_position+normal*radius*1.012
 	var behind := cam.is_position_behind(spot)
 	var pt := cam.unproject_position(spot)
 	if behind:
 		var local := cam.to_local(spot)
 		var direction := Vector2(local.x,-local.y).normalized()
-		if direction == Vector2.ZERO: direction=Vector2.UP
-		pt = size_px*0.5 + direction*size_px.length()
-	var clamp_rect := Rect2(12.0,16.0,maxf(1.0,size_px.x-24),maxf(1.0,size_px.y-96))
-	var outside := behind or not Rect2(Vector2.ZERO,size_px).has_point(pt)
+		if direction == Vector2.ZERO: direction = Vector2.UP
+		pt = view.get_center()+direction*view.size.length()
+	var outside := behind or not view.has_point(pt)
 	var hidden_by_star := (cam.global_position-spot).dot(normal) < 0.0
 	status = "画外" if outside else ("背面" if hidden_by_star else "")
-	annotation.caption = caption+(" · "+status if not status.is_empty() else "")
-	annotation.pin = pt.clamp(clamp_rect.position,clamp_rect.end)
-	var width := minf(annotation.face.get_string_size(annotation.caption,HORIZONTAL_ALIGNMENT_LEFT,-1,15).x,size_px.x-28.0)
-	var center_px := cam.unproject_position(global_position)
-	var screen_radius := center_px.distance_to(cam.unproject_position(global_position + cam.global_basis.x*radius))
-	annotation.unresolved = screen_radius < 13.0 or not status.is_empty()
+	var suffix := "" if status.is_empty() else (" · "+status)
+	annotation.caption = caption+suffix
+	annotation.hit_line = "%s 撞入%s" % [source_name,suffix]
+	annotation.target_name = target_name
+	annotation.resolved_pin = status.is_empty()
+	# The real impact coordinate supplies the leader's first point. On the
+	# far side or off-screen only the status remains, never a fake spot.
+	var center_px := cam.unproject_position(global_position) if not cam.is_position_behind(global_position) else pt
+	var screen_radius := center_px.distance_to(cam.unproject_position(global_position+cam.global_basis.x*radius)) if not outside else 0.0
+	annotation.unresolved = screen_radius < 13.0
 	annotation.phase = phase
-	# Keep the caption legible against black sky rather than over the bright photosphere.
-	var right_edge := maxf(annotation.pin.x,center_px.x+screen_radius) if not outside else annotation.pin.x
-	var left_edge := minf(annotation.pin.x,center_px.x-screen_radius) if not outside else annotation.pin.x
-	if right_edge-annotation.pin.x > 130.0: right_edge = annotation.pin.x
-	if annotation.pin.x-left_edge > 130.0: left_edge = annotation.pin.x
-	var left := (annotation.pin.x < center_px.x and left_edge-18.0-width > 12.0) or right_edge+18.0+width > size_px.x-12
-	var text_x := left_edge-18.0-width if left else right_edge+18.0
-	var base_y := clampf(annotation.pin.y-17.0,25.0,clamp_rect.end.y)
-	annotation.text_origin = Vector2(clampf(text_x,12.0,maxf(12.0,size_px.x-12.0-width)),base_y)
-	annotation.elbow = annotation.text_origin + Vector2(width if left else 0.0,2.0)
 	annotation.opacity = 1.0-smoothstep(0.68,1.0,phase)
+	annotation.arrange(view,pt,center_px,screen_radius)
 	annotation.queue_redraw()
