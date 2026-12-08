@@ -6,6 +6,9 @@ render_mode unshaded, cull_disabled, blend_add, depth_draw_never, shadows_disabl
 
 #include "res://shaders/schwarzschild_transfer.gdshaderinc"
 
+// Clip every emitting layer before blending. A near sheet cannot pull a
+// far sheet forward through an opaque photosphere.
+uniform sampler2D opaque_depth : hint_depth_texture, repeat_disable, filter_nearest;
 uniform sampler2D light_lut : filter_linear, repeat_disable;
 uniform float visual_time = 0.0;
 uniform float shadow_radius = 1.0;
@@ -138,7 +141,7 @@ float grazing_fore(vec3 n) {
 	return 1.0-smoothstep(0.28,0.53,abs(n.z));
 }
 
-vec4 foreground(vec2 p, vec3 n, out float nearest) {
+vec4 foreground(vec2 p, vec3 n, float stop_z, out float nearest) {
 	float ratio = observer_ratio*mix(0.20,0.94,smoothstep(0.152,0.235,observer_ratio));
 	float dist = 1.0/max(ratio,0.002);
 	vec3 eye = vec3(0.0,0.0,dist);
@@ -163,6 +166,7 @@ vec4 foreground(vec2 p, vec3 n, out float nearest) {
 		float d = 0.0;
 		vec4 surface = gas(dir,lambda_shadow,r,layer,false,true,d);
 		float visible = step(0.0005,t)*smoothstep(-0.08,0.08,dir.z);
+		visible *= step(stop_z, point.z);
 		light += surface.rgb*trans*visible;
 		trans *= 1.0 - surface.a*visible;
 		nearest = max(nearest,d*visible);
@@ -170,7 +174,7 @@ vec4 foreground(vec2 p, vec3 n, out float nearest) {
 	return vec4(light,1.0-trans);
 }
 
-vec4 disc(vec2 ray, vec3 n, float b, float face) {
+vec4 disc(vec2 ray, vec3 n, float b, float face, float stop_z) {
 	float nz = face*max(abs(n.z),0.042);
 	float ny = dot(n.xy,ray);
 	float phi = mod(atan(-nz,ny),PI);
@@ -206,6 +210,7 @@ vec4 disc(vec2 ray, vec3 n, float b, float face) {
 			float valid = step(0.0003,angle)*step(angle+ray_tilt,TAU);
 			float front = indirect ? 0.0 : smoothstep(-0.08,0.08,dir.z);
 			valid *= 1.0-grazing_fore(n)*front;
+			valid *= step(stop_z, r * dir.z);
 			// Emission behind the opaque horizon cannot leak through the
 			// silhouette just because a different sheet is in front of it.
 			valid *= mix(smoothstep(1.0,1.013,b),1.0,front);
@@ -227,16 +232,36 @@ void fragment() {
 	vec2 ray = p/b;
 	vec3 normal = normalize(axis_n);
 	float w = smoothstep(-0.042,0.042,normal.z);
+	// Reconstruct the actual nearest opaque depth along this pixel. Convert
+	// to a signed distance from the hole's image plane, in shadow radii.
+	float frame_depth = textureLod(opaque_depth, SCREEN_UV, 0.0).r;
+	vec4 vp = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, frame_depth, 1.0);
+	float front_z = vp.z / vp.w;
+	vec3 to_eye = normalize(VIEW);
+	vec3 center = (VIEW_MATRIX * MODEL_MATRIX[3]).xyz;
+	float stop_z = frame_depth > 0.0 ? ((front_z - VERTEX.z) / max(0.000001, to_eye.z))
+		* dot(to_eye, normalize(-center)) / max(1e-20, world_radius) : -1e12;
+	// Our opaque sphere is the proxy for the lensed silhouette, not an
+	// intervening object. Keep curved paths when depth matches its own skin.
+	vec3 line = -to_eye;
+	vec3 q = center - line * dot(center, line);
+	float det = world_radius * world_radius - dot(q,q);
+	if (det >= 0.0) {
+		float sh_z = line.z * (dot(center,line) - sqrt(det));
+		if (abs(front_z - sh_z) < max(world_radius * 0.007, abs(sh_z) * 0.000001)) {
+			stop_z = -1e12;
+		}
+	}
 	vec4 images;
 	if (w<=0.0) {
-		images = disc(ray,normal,b,-1.0);
+		images = disc(ray,normal,b,-1.0,stop_z);
 	} else if (w>=1.0) {
-		images = disc(ray,normal,b,1.0);
+		images = disc(ray,normal,b,1.0,stop_z);
 	} else {
-		images = mix(disc(ray,normal,b,-1.0),disc(ray,normal,b,1.0),w);
+		images = mix(disc(ray,normal,b,-1.0,stop_z),disc(ray,normal,b,1.0,stop_z),w);
 	}
 	float foremost = 0.0;
-	vec4 fore = foreground(p,normal,foremost)*grazing_fore(normal);
+	vec4 fore = foreground(p,normal,stop_z,foremost)*grazing_fore(normal);
 	images = vec4(fore.rgb+(1.0-fore.a)*images.rgb,max(images.a,foremost*grazing_fore(normal)));
 	float pix = clamp(fwidth(b),0.006,0.13);
 	float width = sqrt(0.009*0.009 + 0.42*pix*pix);
@@ -245,7 +270,7 @@ void fragment() {
 	// Radiance only. Source-dependent scatter is a camera operation, not a
 	// tint of the horizon or a glow around stars painted into this material.
 	vec3 light = images.rgb;
-	light += vec3(1.0,0.96,0.87)*thin_ring*(0.003+0.006*edge_on);
+	light += vec3(1.0,0.96,0.87)*thin_ring*(0.003+0.006*edge_on)*step(stop_z,0.0);
 	float dz = images.a*world_radius;
 	// A near-side disk crossing is in front of the opaque silhouette. Keep
 	// its soft tail on the nearer side of the shadow depth instead of

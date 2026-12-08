@@ -14,6 +14,8 @@ var born := 0
 var materials: Array[ShaderMaterial] = []
 var annotation: Note
 var caption := ""
+var transit := false
+var solid_transit := false
 var source_name := ""
 var target_name := ""
 var event_id := -1
@@ -116,10 +118,12 @@ class Note extends Node2D:
 		draw_string(face,baseline,value,HORIZONTAL_ALIGNMENT_LEFT,box.size.x,size,fill)
 
 static func accepts(scene, e: Dictionary) -> bool:
-	if e.get("type") != "merge" or int(e.get("event_id",0)) <= 0: return false
+	var surface: bool = e.get("type") == "surface_transit" and e.get("cause") in ["stellar_envelope_contact","material_surface_contact"]
+	if e.get("type") != "merge" and not surface: return false
+	if int(e.get("event_id",0)) <= 0: return false
 	var survivor := int(e.get("survivor_uid",-1))
 	for b in scene.sim.bodies:
-		if int(b.get("uid",-2)) == survivor: return b.get("kind") == "star"
+		if int(b.get("uid",-2)) == survivor: return (surface and b.get("kind") == e.get("target_kind")) or b.get("kind") == "star"
 	return false
 
 func start(scene, e: Dictionary, clock: int) -> void:
@@ -139,9 +143,11 @@ func start(scene, e: Dictionary, clock: int) -> void:
 	var ratio := clampf(float(e.get("coupled_energy",0.0)) / maxf(1e-30,float(e.get("binding_estimate",0.0))),0.0,2.0)
 	# Monotone compressed range, not a physical luminosity or plume-size prediction.
 	strength = clampf(log(1.0+ratio*1e6)/log(2e6+1.0),0.0,1.0)
-	source_name = str(e.get("removed","天体")).left(16)
+	transit = e.get("type") == "surface_transit"
+	solid_transit = transit and e.get("target_kind") != "star"
+	source_name = str(e.get("source_name","黑洞") if transit else e.get("removed","天体")).left(16)
 	target_name = str(e.get("survivor","恒星")).left(16)
-	caption = "%s 撞入 %s" % [source_name,target_name]
+	caption = ("%s 进入 %s 外层（未吞入）" if transit else "%s 撞入 %s") % [source_name,target_name]
 	var peers: Array = []
 	for item in lab.get_children():
 		if item != self and item.get_script() == get_script() and not item.is_queued_for_deletion():
@@ -242,7 +248,7 @@ func present_at(clock: int) -> void:
 		if int(lab.sim.bodies[i].get("uid",-1)) == uid:
 			index=i
 			break
-	if index < 0 or index >= lab.bodies_visual.size() or lab.sim.bodies[index].get("kind") != "star":
+	if index < 0 or index >= lab.bodies_visual.size() or (not solid_transit and lab.sim.bodies[index].get("kind") != "star"):
 		hide(); queue_free(); return
 	var host: Node3D = lab.bodies_visual[index]
 	var radius: float = lab.visual_radius(index)
@@ -269,7 +275,7 @@ func present_at(clock: int) -> void:
 	status = "画外" if outside else ("背面" if hidden_by_star else "")
 	var suffix := "" if status.is_empty() else (" · "+status)
 	annotation.caption = caption+suffix
-	annotation.hit_line = "%s 撞入%s" % [source_name,suffix]
+	annotation.hit_line = ("%s 进入星体外层 · 未吞入%s" if transit else "%s 撞入%s") % [source_name,suffix]
 	annotation.target_name = target_name
 	annotation.resolved_pin = status.is_empty()
 	# The real impact coordinate supplies the leader's first point. On the

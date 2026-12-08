@@ -116,6 +116,21 @@ static func validate(d) -> String:
 			if not integer_in(uid,0,MAX_SAVED_ID) or locked.has(int(uid)) or not seen.has(int(uid)):
 				return "近遇显示尺度标识重复或不存在"
 			locked[int(uid)] = true
+	if d.has("surface_transits"):
+		if not d.surface_transits is Array or d.surface_transits.size()>1024: return "表面接触状态无效"
+		var by_uid:={}
+		for b in d.bodies:
+			if b.has("uid"): by_uid[int(b.uid)]=b
+		var active:={}
+		for pair in d.surface_transits:
+			if not pair is Array or pair.size()!=2 or not integer_in(pair[0],0,MAX_SAVED_ID) or not integer_in(pair[1],0,MAX_SAVED_ID): return "表面接触标识无效"
+			var tid:=int(pair[0]); var hid:=int(pair[1])
+			var key:="%d:%d"%[tid,hid]
+			if active.has(key) or not by_uid.has(tid) or not by_uid.has(hid): return "表面接触天体缺失或重复"
+			var target:Dictionary=by_uid[tid]; var hole:Dictionary=by_uid[hid]
+			if target.get("kind")=="black_hole" or hole.get("kind")!="black_hole" or float(target.get("physical_radius",0.0))<=0.0: return "表面接触类型错误"
+			if Simulation.distance64(target.p,hole.p)>Simulation.material_surface_au(target,hole)*(1.0+1e-9): return "表面接触与三维间距不符"
+			active[key]=true
 	var impact_error := validate_impacts(d)
 	if not impact_error.is_empty(): return impact_error
 	for key in ["chaos", "pendulum"]:
@@ -180,6 +195,31 @@ static func valid_tidal_event(e: Dictionary) -> bool:
 	var expected_horizon := Simulation.schwarzschild_radius_au(e.source_mass_solar)
 	return e.has("fragment_details") and e.fragment_details.size()==2 and expected_tide>expected_horizon and absf(e.tidal_radius_au-expected_tide)<=1e-7*expected_tide and absf(e.horizon_au-expected_horizon)<=1e-7*expected_horizon and e.separation_au>e.horizon_au and e.separation_au<=e.tidal_radius_au*(1.0+1e-7)
 
+static func valid_surface_transit(e:Dictionary) -> bool:
+	if not e.get("target_kind") in Simulation.KINDS or e.target_kind=="black_hole": return false
+	var cause:="stellar_envelope_contact" if e.target_kind=="star" else "material_surface_contact"
+	if e.get("cause")!=cause or not integer_in(e.get("removed_uid"),-1,-1) or e.get("removed")!="": return false
+	for key in ["survivor_uid","target_uid","source_uid","hole_uid"]:
+		if not integer_in(e.get(key),0,MAX_SAVED_ID): return false
+	if int(e.target_uid)!=int(e.survivor_uid) or int(e.hole_uid)!=int(e.source_uid) or int(e.target_uid)==int(e.hole_uid): return false
+	if e.target_kind=="star" and (not integer_in(e.get("star_uid"),0,MAX_SAVED_ID) or int(e.star_uid)!=int(e.target_uid)): return false
+	if not e.get("survivor") is String or e.survivor.length()>100 or not e.get("source_name") is String or e.source_name.length()>100: return false
+	if not Router.vector_ok(e.get("position"),1e9) or not Router.vector_ok(e.get("contact_position"),2e9) or not direction_ok(e.get("contact_normal")): return false
+	for key in ["measurement","fragment_uids","fragment_details","parent_event_ids","generation"]:
+		if e.has(key): return false
+	if not Router.number(e.get("source_mass_solar"),1e-300,1e15) or not Router.number(e.get("target_radius_au"),0,1e9) or e.target_radius_au<=0.0: return false
+	if not Router.number(e.get("separation_au"),0,2e9) or not Router.number(e.get("horizon_au"),0,1e9): return false
+	var rs:=Simulation.schwarzschild_radius_au(e.source_mass_solar)
+	var surface:=float(e.target_radius_au)+rs
+	var rt:=float(e.target_radius_au)*pow(float(e.source_mass_solar),1./3.)/pow(float(e.mass_after),1./3.)
+	if rt>=surface or e.separation_au<rt*(1.-1e-7) or e.separation_au<=rs or e.separation_au>surface*(1.+1e-7): return false
+	if absf(e.horizon_au-rs)>maxf(1e-300,rs*1e-8): return false
+	if Simulation.CollisionTimeline.norm2(e.contact_normal)<0.99: return false
+	for axis in 3:
+		var expected:=float(e.position[axis])+float(e.target_radius_au)*float(e.contact_normal[axis])
+		if absf(expected-float(e.contact_position[axis]))>maxf(1e-15,5e-15*maxf(absf(expected),absf(float(e.position[axis])))): return false
+	return true
+
 static func validate_impacts(d: Dictionary) -> String:
 	var saved_events = d.get("events", [])
 	if not saved_events is Array or saved_events.size() > Simulation.EVENT_LIMIT:
@@ -189,7 +229,7 @@ static func validate_impacts(d: Dictionary) -> String:
 	var first_event := 0
 	var prior_time := -1.0
 	for e in saved_events:
-		if not e is Dictionary or not e.get("type") in ["merge", "capture", "fragment"] or not Router.number(e.get("time"), 0, d.time + 1e-10) or not Router.number(e.get("mass_after"), 1e-300, 1e15):
+		if not e is Dictionary or not e.get("type") in ["merge", "capture", "fragment","surface_transit"] or not Router.number(e.get("time"), 0, d.time + 1e-10) or not Router.number(e.get("mass_after"), 1e-300, 1e15):
 			return "碰撞事件数据无效"
 		if not integer_in(e.get("event_id"), 1, MAX_SAVED_ID) or int(e.event_id) <= last_event or float(e.time) + 1e-10 < prior_time:
 			return "碰撞事件序号或时间顺序无效"
@@ -197,6 +237,10 @@ static func validate_impacts(d: Dictionary) -> String:
 		last_event = eid
 		prior_time = float(e.time)
 		if first_event == 0: first_event = eid
+		if e.type=="surface_transit":
+			# No object is removed or created. A transit cannot be a merger/fragment parent.
+			if not valid_surface_transit(e): return "物质表面接触事件无效"
+			continue
 		for key in ["survivor_uid", "removed_uid"]:
 			if not integer_in(e.get(key), 0, MAX_SAVED_ID): return "碰撞事件标识无效"
 		if int(e.survivor_uid) == int(e.removed_uid): return "同一天体不能同时保留和移除"
@@ -308,7 +352,7 @@ static func report(sim, directory: String, audit: Array) -> Dictionary:
 		for event in sim.events.slice(maxi(0, sim.events.size() - 16)):
 			var parents := PackedStringArray()
 			for id in event.get("parent_event_ids", []): parents.append(str(int(id)))
-			var label: String = {"merge": "吸积合并", "fragment": "碎裂（旧记录）", "capture": "黑洞捕获"}.get(event.type, "其他")
+			var label: String = {"merge": "吸积合并", "fragment": "碎裂（旧记录）", "capture": "黑洞捕获","surface_transit":"物质表面接触（未吞入）"}.get(event.type, "其他")
 			if event.get("cause")=="tidal_disruption": label="潮汐解体（非吞并）"
 			if event.has("fragment_suppressed"): label += "（排布受限）"
 			rows += "|%d|%.9f|%s|%s|%s|%d|\n" % [event.event_id, event.time, label, ", ".join(parents) if not parents.is_empty() else "—", str(int(event.generation)) if event.has("generation") else "—", event.get("fragment_uids", []).size()]

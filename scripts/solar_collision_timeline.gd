@@ -83,6 +83,9 @@ static func describe(sim,event_id:int=0) -> String:
 		var lines:=PackedStringArray(["最近的实算碰撞（从实验开始计时）"])
 		for e in sim.events.slice(maxi(0,sim.events.size()-12)):
 			var tag:String={"capture":"捕获","fragment":"碎裂","merge":"合并"}.get(e.type,"接触")
+			if e.type=="surface_transit":
+				lines.append("#%d  %s 天｜%s 接触 %s 的物理表面，未吞入"%[int(e.event_id),fmt(float(e.time)*365.25),e.source_name,e.survivor])
+				continue
 			if e.get("cause")=="tidal_disruption":
 				lines.append("#%d  %s 天｜%s 受 %s 潮汐解体，未计入吞并"%[int(e.event_id),fmt(float(e.time)*365.25),e.removed,e.source_name])
 				continue
@@ -93,6 +96,8 @@ static func describe(sim,event_id:int=0) -> String:
 		return "\n".join(lines)
 	for e in sim.events:
 		if int(e.event_id)!=event_id: continue
+		if e.type=="surface_transit":
+			return "物理表面接触 #%d｜%s 与 %s｜实测中心距 %s AU，目标半径 %s AU，黑洞视界 %s AU。此次接触本身未吞入、未转移质量；未求解流体动力学。"%[event_id,e.source_name,e.survivor,fmt(e.separation_au),fmt(e.target_radius_au),fmt(e.horizon_au)]
 		if e.get("cause")=="tidal_disruption":
 			return "潮汐解体 #%d｜%s 受 %s 潮汐作用｜%s 模拟天。\n实测中心距 %s AU；牛顿潮汐阈值 %s AU；视界 %s AU。\n原体 %s M☉ 分为两个继续积分的质量团。此事件未给黑洞增加质量；不代表完整流体模拟或预测吸积份额。"%[event_id,e.removed,e.source_name,fmt(float(e.time)*365.25),fmt(e.separation_au),fmt(e.tidal_radius_au),fmt(e.horizon_au),fmt(e.mass_after)]
 		var speed := fmt(float(e.impact_speed)*AU_YEAR_KMS)+" km/s" if e.has("impact_speed") else "未记录"

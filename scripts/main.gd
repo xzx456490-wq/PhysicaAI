@@ -1083,7 +1083,7 @@ func _physics_process(dt: float) -> void:
 	var model_dt := dt
 	if solar_only and sim.mode == "orbit" and impact_demo_previous_scale <= 0.0:
 		model_dt *= SOLAR_YEARS_PER_SECOND
-	sim.step(model_dt)
+	sim.step_live(model_dt)
 	lab.capture_rigids()
 	lab.update_visuals()
 	if solar_only:
@@ -1107,6 +1107,8 @@ func reset_solar_notices() -> void:
 	last_solar_step_issue = sim.step_issue
 
 func solar_impact_line(event: Dictionary) -> String:
+	if event.get("type")=="surface_transit":
+		return "#%d · %s 接触 %s 的外层，未吞入，两者仍在继续运动。"%[int(event.event_id),event.source_name,event.survivor]
 	if event.get("cause")=="tidal_disruption":
 		return "#%d · %s 被 %s 潮汐撕裂，生成两个有质量的碎流团；没有把原体质量直接算作吞入。"%[int(event.event_id),event.removed,event.source_name]
 	var note: String = {"capture": "%s 捕获 %s", "fragment": "%s 与 %s 碰撞并碎裂（旧记录）", "merge": "%s 与 %s 碰撞并合并"}.get(event.type, "%s 与 %s 发生接触")

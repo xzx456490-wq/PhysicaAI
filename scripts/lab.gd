@@ -27,6 +27,7 @@ var trail_node: MeshInstance3D
 var grid_node: MeshInstance3D
 var bodies_visual: Array = []
 const TidalStream = preload("res://scripts/solar_tidal_stream.gd")
+const TidalExposure = preload("res://scripts/solar_tidal_exposure.gd")
 const ImpactShader = preload("res://shaders/sandbox_impact.gdshader")
 const TidalParcelShader = preload("res://shaders/sandbox_body_powder.gdshader")
 const TIDAL_PARCEL_POINTS := 216
@@ -196,7 +197,7 @@ func _refresh_translated_optics() -> void:
 	_update_tidal_parcels()
 	_update_impacts(now)
 	for child in get_children():
-		if child.get_script() in [StellarContact,TidalStream] and not child.is_queued_for_deletion(): child.present_at(now)
+		if child.get_script() in [StellarContact,TidalStream,TidalExposure] and not child.is_queued_for_deletion(): child.present_at(now)
 	for child in get_tree().get_nodes_in_group(&"live_capture_marks"):
 		if child.lab == self and not child.is_queued_for_deletion(): child.set_phase(child.phase)
 
@@ -356,7 +357,28 @@ func _update_black_hole_psf() -> void:
 	var proximity := smoothstep(0.09, 0.175, radius_px / maxf(1.0,viewport_rect.size.y))
 	var wing_px := radius_px * lerpf(0.31,0.57,proximity)
 	black_hole_psf_material.set_shader_parameter("lens_width_px", clampf(wing_px,2.0,maxf(3.0,viewport_rect.size.y*0.112)))
-	black_hole_psf_material.set_shader_parameter("gain", lerpf(0.42,1.32,proximity) * smoothstep(3.0,12.0,radius_px))
+	# This optional lens pass only has resolved colour, not an isolated
+	# disk-emission buffer. Do not treat an unrelated star as a source.
+	# Only lens scatter fades during a conjunction: per-ray 3-D emission,
+	# opaque geometry and normal HDR bloom are unaffected.
+	var source_weight := 1.0
+	for i in mini(sim.bodies.size(),bodies_visual.size()):
+		if i == focus_id or sim.bodies[i].get("kind") != "star": continue
+		var star: Node3D = bodies_visual[i]
+		if not star.is_visible_in_tree(): continue
+		var p: Vector3 = camera.to_local(star.global_position)
+		var r := visual_radius(i)
+		if -p.z+r <= camera.near: continue
+		if -p.z <= r:
+			source_weight = 0.0
+			break
+		var px_scale := viewport_rect.size.y / (2.0*tan(deg_to_rad(camera.fov)*0.5))
+		var screen_r := px_scale*r/maxf(camera.near,-p.z-r)*p.length()/(-p.z)
+		var edge_px := center_px.distance_to(camera.unproject_position(star.global_position))-screen_r
+		var overlap := 1.0-smoothstep(6.5,8.5,edge_px/radius_px)
+		source_weight = minf(source_weight,1.0-overlap*smoothstep(0.4,1.1,screen_r))
+	if source_weight <= 0.0001: return
+	black_hole_psf_material.set_shader_parameter("gain", lerpf(0.42,1.32,proximity) * smoothstep(3.0,12.0,radius_px)*source_weight)
 	black_hole_psf_rect.show()
 
 func _process(_delta: float) -> void:
@@ -1299,8 +1321,10 @@ func impact_demo_view(center_au: Array, width_au: float, heading: float = 0.0) -
 
 func _reset_impacts() -> void:
 	for child in get_children():
-		if child.get_script() in [StellarContact,TidalStream]:
+		if child.get_script() in [StellarContact,TidalStream,TidalExposure]:
 			child.hide()
+			# A new experiment may reuse event IDs before deferred deletion.
+			remove_child(child)
 			child.queue_free()
 	for effect in impact_effects:
 		if is_instance_valid(effect.node):
@@ -1314,12 +1338,14 @@ func _reset_impacts() -> void:
 func _consume_impacts() -> void:
 	if sim.events.is_empty() or int(sim.events.back().get("event_id", 0)) <= last_impact_id: return
 	var now := Time.get_ticks_usec()
+	var first_new := last_impact_id+1
 	for event in sim.events:
 		var id := int(event.get("event_id", 0))
 		if id <= last_impact_id: continue
 		last_impact_id = id
-		if event.get("type", "") not in ["merge", "fragment", "capture"] or not event.has("position"): continue
+		if event.get("type", "") not in ["merge", "fragment", "capture", "surface_transit"] or not event.has("position"): continue
 		_draw_impact(event,now)
+		if event.type == "capture": TidalExposure.on_capture(self,event,first_new,now)
 
 func _draw_impact(event: Dictionary, now: int) -> void:
 	var kind: String = event.type
@@ -1332,13 +1358,14 @@ func _draw_impact(event: Dictionary, now: int) -> void:
 	if kind == "capture":
 		CaptureInfall.show_event(self,event)
 		return
-	if kind != "merge": return
-	_clear_post_merge_eye(event)
+	if kind not in ["merge","surface_transit"]: return
+	if kind == "merge": _clear_post_merge_eye(event)
 	if StellarContact.accepts(self,event):
 		var surface_fx = StellarContact.new()
 		add_child(surface_fx)
 		surface_fx.start(self,event,now)
 		return
+	if kind != "merge": return
 	var uid := int(event.get("survivor_uid",-1))
 	var slot := _body_index_by_uid(uid)
 	if slot < 0 or visual_radius(slot) <= 0.0: return

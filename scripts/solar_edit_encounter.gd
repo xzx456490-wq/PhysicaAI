@@ -51,11 +51,14 @@ func _notice_new_events(now: int) -> bool:
 	var e: Dictionary = lab.sim.events.back()
 	var left := str(e.get("survivor",""))
 	var right := str(e.get("removed",""))
+	if e.get("type") == "surface_transit": right = str(e.get("source_name","黑洞"))
 	if left.is_empty() or right.is_empty(): return false
 	var result: String
 	if e.get("cause") == "tidal_disruption":
 		left = str(e.get("source_name","黑洞"))
 		result = "潮汐撕裂，未计为吞入"
+	elif e.get("type") == "surface_transit":
+		result = ("已接触恒星外层" if e.get("target_kind")=="star" else "已接触天体表面")+" · 未吞入"
 	else:
 		result = {"fragment":"已碰撞碎裂","merge":"已碰撞合并","capture":"已跨入视界，确认吞入"}.get(e.get("type"),"")
 	if result.is_empty(): return false
@@ -156,10 +159,17 @@ func refresh(force := false) -> void:
 	status = "separate" if gap_km > 0.0 else "overlap"
 	var clearance := _km(absf(gap_km))+" km" if gap_km != 0.0 else "0 km"
 	caption = "%s / %s · %s %s" % [a.name,b.name,label,clearance if gap_km >= 0.0 else "−"+clearance]
+	var star_hole: bool = (ha and b.get("kind")=="star") or (hb and a.get("kind")=="star")
+	var surface := S.material_surface_au(a,b)
+	if surface > 0.0:
+		var shell_gap := (d-surface)*AU_KM
+		caption += " · 外层间距 %s%s km" % ["−" if shell_gap<0.0 else "",_km(absf(shell_gap))]
 	if lab.sim.collision_mode != "merge":
 		detail = "碰撞结算已关闭"
 	elif status == "overlap":
 		detail = "暂停摆位 · 继续后结算" if lab.sim.paused else "已达物理阈值 · 待求解"
+	elif surface > 0.0 and d <= surface:
+		detail = ("已接触恒星外层" if star_hole else "已接触天体表面")+(" · 潮汐区" if d <= S.tidal_radius_au(a,b) else "")+" · 尚未吞入"
 	elif hole and d <= S.tidal_radius_au(a,b):
 		detail = "已入潮汐区 · 尚未吞入"
 	else:

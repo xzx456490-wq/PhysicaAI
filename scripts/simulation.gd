@@ -12,6 +12,8 @@ const LIMIT_STEPS = 256
 const EVENT_LIMIT = 64
 const RS_AU_PER_SOLAR = 1.97413e-8 # 2GM_sun/c², AU
 var events: Array = []
+# Non-terminal material contacts: at most one cue per entry, independent of draw radius.
+var _surface_transits := {}
 var collision_mode: String = "merge"
 var step_issue: String = ""
 var last_orbit_work: int = 0
@@ -44,6 +46,7 @@ var time_scale: float = 1.0
 
 func reset(which: String = "orbit") -> void:
 	collision_frames.clear()
+	_surface_transits.clear()
 	mode = which
 	topology_revision += 1
 	step_issue = ""
@@ -178,6 +181,39 @@ static func tidal_radius_au(a: Dictionary, b: Dictionary) -> float:
 	if r <= 0.0: return 0.0
 	return r * pow(float(hole.m), 1.0/3.0) / pow(float(body_.m), 1.0/3.0)
 
+# Rs captures a centre, Rt disrupts a self-gravitating body, Rbody+Rs
+# marks actual first surface contact. A sub-stellar hole can enter a star's
+# envelope without swallowing the whole star. Gas drag/accretion is not solved.
+static func material_surface_au(a: Dictionary, b: Dictionary) -> float:
+	if _bh(a)==_bh(b): return 0.0
+	var hole:Dictionary = a if _bh(a) else b
+	var target:Dictionary = b if _bh(a) else a
+	var radius:=float(target.get("physical_radius",0.0))
+	return radius+schwarzschild_radius_au(hole.m) if radius>0.0 else 0.0
+
+static func _transit_key(a: Dictionary, b: Dictionary) -> String:
+	return "%d:%d" % [mini(int(a.uid),int(b.uid)), maxi(int(a.uid),int(b.uid))]
+
+func _surface_transit(i:int,j:int,event_time:float) -> void:
+	var a:Dictionary=bodies[i]; var b:Dictionary=bodies[j]
+	var hole:Dictionary=a if _bh(a) else b
+	var target:Dictionary=b if _bh(a) else a
+	var before:=snapshot() if capture_collision_frames else {}
+	if capture_collision_frames: before.time=event_time
+	var delta:=CollisionTimeline.delta(hole.p,target.p)
+	var normal:=_bisector(delta,[1.,0.,0.])
+	var contact:=add_scaled(target.p,normal,float(target.physical_radius))
+	_surface_transits[_transit_key(a,b)]=[int(target.uid),int(hole.uid)]
+	var e:={"event_id":_next_event,"type":"surface_transit",
+		"cause":"stellar_envelope_contact" if target.kind=="star" else "material_surface_contact","time":event_time,
+		"source_uid":hole.uid,"hole_uid":hole.uid,"source_name":hole.name,"source_mass_solar":hole.m,
+		"target_uid":target.uid,"target_kind":target.kind,"survivor_uid":target.uid,"survivor":target.name,
+		"removed_uid":-1,"removed":"","mass_after":target.m,"target_radius_au":target.physical_radius,
+		"separation_au":sqrt(_dot(delta,delta)),"horizon_au":schwarzschild_radius_au(hole.m),
+		"position":target.p.duplicate(),"contact_position":contact,"contact_normal":normal}
+	if target.kind=="star": e.star_uid=int(target.uid)
+	_remember_event(e,before,event_time,false)
+
 # Two Lagrangian mass parcels sample opposite sides of the progenitor along
 # the tidal gradient. Their initial velocity is inherited, not a guessed wind;
 # subsequent stretching, binding and actual horizon crossings are integrated.
@@ -309,7 +345,7 @@ func _merge(i: int, j: int, event_time: float) -> void:
 	record["measurement"] = CollisionTimeline.after_contact(measurement,bodies,a,g_constant,softening)
 	_remember_event(record,contact_before,event_time)
 
-func _remember_event(record: Dictionary, contact_before: Dictionary, event_time: float) -> void:
+func _remember_event(record: Dictionary, contact_before: Dictionary, event_time: float, changed := true) -> void:
 	events.append(record)
 	_next_event += 1
 	if events.size() > EVENT_LIMIT:
@@ -319,7 +355,10 @@ func _remember_event(record: Dictionary, contact_before: Dictionary, event_time:
 		contact_after.time = event_time
 		collision_frames.append({"id":record.event_id,"before":contact_before,"after":contact_after,"softening":softening})
 		if collision_frames.size() > CollisionTimeline.FRAME_LIMIT: collision_frames.pop_front()
-	topology_revision += 1
+	if changed:
+		topology_revision += 1
+		for key in _surface_transits.keys():
+			if int(record.removed_uid) in _surface_transits[key]: _surface_transits.erase(key)
 
 func _halt(reason: String) -> void:
 	step_issue = reason
@@ -342,6 +381,7 @@ func _valid_orbit_state() -> bool:
 func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 	var h := minf(remaining, 0.002)
 	var tidal_pair := Vector2i(-1,-1)
+	var envelope_pair:=Vector2i(-1,-1)
 	var deepest := -1.0
 	for i in bodies.size():
 		var a: Dictionary = bodies[i]
@@ -365,6 +405,14 @@ func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 						deepest = penetration
 						tidal_pair = Vector2i(i,j)
 				var boundary := maxf(contact,tide)
+				var surface:=material_surface_au(a,b) if tide>0.0 else 0.0
+				if surface>boundary and (r2<4.0*(surface*surface+softening*softening) or not _surface_transits.is_empty()):
+					var key:=_transit_key(a,b)
+					# Hysteresis re-arms the visual cue only; it never increases contact distance.
+					if r2>surface*surface*(1.0+1e-10): _surface_transits.erase(key)
+					if not _surface_transits.has(key):
+						if r2<=surface*surface: envelope_pair=Vector2i(i,j)
+						boundary=surface
 				if boundary > 0.0 and r2 < 4.0 * (boundary * boundary + softening * softening):
 					near_pairs.append(Vector2i(i, j))
 			var eff2 := r2 + softening * softening
@@ -379,9 +427,51 @@ func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 	if tidal_pair.x >= 0:
 		_disrupt(tidal_pair.x,tidal_pair.y,time)
 		return -1.0
+	if envelope_pair.x>=0:
+		_surface_transit(envelope_pair.x,envelope_pair.y,time)
+		return -1.0
 	return h
 
-func _step_orbit(dt: float) -> void:
+# Only the interactive clock may voluntarily advance less than a requested
+# display tick. Quantitative experiments and API budgets use step() unchanged.
+func step_live(dt:float) -> void:
+	if mode=="orbit": _step_orbit(dt,true)
+	else: step(dt)
+
+# Very small time steps during infall are legitimate, not a terminal error.
+# Only relax the interactive frame budget if the timestep-determining pair is
+# a real disrupted parcel and its black hole (or a sibling) near that source.
+func _tidal_pair_sets_step() -> bool:
+	var by_uid:={}
+	for b in bodies: by_uid[int(b.uid)]=b
+	var parent:={}
+	for e in events:
+		if e.get("cause")!="tidal_disruption" or not by_uid.has(int(e.source_uid)): continue
+		var hole:Dictionary=by_uid[int(e.source_uid)]
+		if not _bh(hole): continue
+		for id in e.fragment_uids:
+			if by_uid.has(int(id)) and distance64(by_uid[int(id)].p,hole.p)<=8.0*float(e.tidal_radius_au):
+				parent[int(id)]=int(hole.uid)
+	if parent.is_empty(): return false
+	var fastest:=INF
+	var driven:=false
+	for i in bodies.size():
+		var a:Dictionary=bodies[i]
+		for j in range(i+1,bodies.size()):
+			var b:Dictionary=bodies[j]
+			var dr:=CollisionTimeline.delta(a.p,b.p); var dv:=CollisionTimeline.delta(a.v,b.v)
+			var eff2:=_dot(dr,dr)+softening*softening
+			var h:=0.055*sqrt(eff2*sqrt(eff2)/(g_constant*(float(a.m)+float(b.m))))
+			var vv:=_dot(dv,dv)
+			if vv>0.: h=minf(h,0.12*sqrt(eff2/vv))
+			if h<fastest:
+				fastest=h
+				var pa:=int(parent.get(int(a.uid),-1)); var pb:=int(parent.get(int(b.uid),-1))
+				driven=(pa==int(b.uid) or pb==int(a.uid) or (pa>=0 and pa==pb))
+	return driven
+
+func _step_orbit(dt: float, live_tick := false) -> void:
+	var start_time:=time
 	last_orbit_work = 0
 	last_orbit_pairs = 0
 	if not _valid_orbit_state() or not is_finite(dt) or dt < 0.0:
@@ -425,13 +515,18 @@ func _step_orbit(dt: float) -> void:
 		var earliest := 1.0
 		var pair_i := -1
 		var pair_j := -1
-		var tidal_first := false
+		var entry_kind:=""
 		for pair in near_pairs:
 			var i: int = pair.x
 			var j: int = pair.y
 			var material := _contact(bodies[i],bodies[j])
 			var tide := tidal_radius_au(bodies[i],bodies[j])
 			var r := maxf(material,tide)
+			var kind:="tide" if tide>material else "merge"
+			var surface:=material_surface_au(bodies[i],bodies[j]) if tide>0.0 else 0.0
+			if surface>r and not _surface_transits.has(_transit_key(bodies[i],bodies[j])):
+				r=surface
+				kind="envelope"
 			if r <= 0.0: continue
 			var aa := 0.0
 			var bb := 0.0
@@ -450,19 +545,24 @@ func _step_orbit(dt: float) -> void:
 				earliest = frac
 				pair_i = i
 				pair_j = j
-				tidal_first = tide > material
+				entry_kind=kind
 		if pair_i >= 0:
 			for i in bodies.size():
 				for k in 3:
 					bodies[i].p[k] = lerpf(old_p[i][k], bodies[i].p[k], earliest)
 					bodies[i].v[k] = lerpf(old_v[i][k], bodies[i].v[k], earliest)
 			h *= earliest
-			if tidal_first: _disrupt(pair_i, pair_j, time + h)
+			if entry_kind=="envelope": _surface_transit(pair_i,pair_j,time+h)
+			elif entry_kind=="tide": _disrupt(pair_i,pair_j,time+h)
 			else: _merge(pair_i, pair_j, time + h)
 		time += h
 		remaining -= h
 		if not step_issue.is_empty(): return
 	if remaining > 0.0:
+		# No debt, fabricated elapsed time, looser tolerance, or override of
+		# caller-imposed operation/pair caps. The next rendered tick continues
+		# from the last integrated state. Ordinary step(dt) still fails explicitly.
+		if live_tick and time>start_time and orbit_work_limit==LIMIT_STEPS and orbit_pair_limit==9223372036854775807 and _tidal_pair_sets_step(): return
 		_halt("近遇或请求时间跨度超过子步预算；保留已实际计算的时间并暂停，请降低时间倍率或调整初态。")
 
 func accelerations() -> Array:
@@ -615,10 +715,29 @@ func sample() -> Dictionary:
 	return row
 
 func snapshot() -> Dictionary:
-	return {"events": events.duplicate(true), "collision_mode": collision_mode, "next_uid": _next_uid, "next_event": _next_event, "step_issue": step_issue, "schema": 1, "mode": mode, "time": time, "gravity": gravity, "g_constant": g_constant, "sigma": sigma, "rho": rho, "beta": beta, "bodies": bodies.duplicate(true), "chaos": chaos.duplicate(true), "pendulum": pendulum.duplicate(true), "initial_energy": initial_energy, "baseline_energy": baseline_energy, "baseline_time": baseline_time, "rigid_state": rigid_state.duplicate(true), "history": history.duplicate(true), "samples": samples, "paused": paused, "time_scale": time_scale}
+	var state:={"events": events.duplicate(true), "collision_mode": collision_mode, "next_uid": _next_uid, "next_event": _next_event, "step_issue": step_issue, "schema": 1, "mode": mode, "time": time, "gravity": gravity, "g_constant": g_constant, "sigma": sigma, "rho": rho, "beta": beta, "bodies": bodies.duplicate(true), "chaos": chaos.duplicate(true), "pendulum": pendulum.duplicate(true), "initial_energy": initial_energy, "baseline_energy": baseline_energy, "baseline_time": baseline_time, "rigid_state": rigid_state.duplicate(true), "history": history.duplicate(true), "samples": samples, "paused": paused, "time_scale": time_scale}
+
+	var active:=_active_transit_pairs()
+	if not active.is_empty(): state["surface_transits"]=active
+	return state
+
+# Revalidate after moving/deleting/resizing a body while paused, too.
+func _active_transit_pairs() -> Array:
+	var active:=[]
+	if _surface_transits.is_empty(): return active
+	var by_uid:={}
+	for b in bodies: by_uid[int(b.uid)]=b
+	for pair in _surface_transits.values():
+		if not by_uid.has(pair[0]) or not by_uid.has(pair[1]): continue
+		var target:Dictionary=by_uid[pair[0]]; var hole:Dictionary=by_uid[pair[1]]
+		var surface:=material_surface_au(target,hole)
+		if surface>0.0 and distance64(target.p,hole.p)<=surface*(1.0+1e-10):
+			active.append(pair.duplicate())
+	return active
 
 func restore(data: Dictionary) -> void:
 	collision_frames.clear()
+	_surface_transits.clear()
 	mode = data.mode
 	time = data.time
 	gravity = data.gravity
@@ -631,12 +750,15 @@ func restore(data: Dictionary) -> void:
 	softening = 1e-9 if mode == "orbit" else 0.0001
 	events = data.get("events", []).duplicate(true)
 	for event in events:
-		for key in ["event_id","survivor_uid","removed_uid","source_uid","generation"]:
+		for key in ["event_id","survivor_uid","removed_uid","source_uid","target_uid","hole_uid","star_uid","generation"]:
 			if event.has(key): event[key] = int(event[key])
 		for key in ["parent_event_ids","fragment_uids"]:
 			if event.has(key): event[key] = event[key].map(func(id): return int(id))
 		for fragment in event.get("fragment_details", []):
 			fragment.uid = int(fragment.uid)
+	for pair in data.get("surface_transits",[]):
+		var tid:=int(pair[0]); var hid:=int(pair[1])
+		_surface_transits["%d:%d"%[mini(tid,hid),maxi(tid,hid)]]=[tid,hid]
 	collision_mode = data.get("collision_mode", "merge")
 	step_issue = data.get("step_issue", "")
 	_next_uid = int(data.get("next_uid", 0))
@@ -655,6 +777,12 @@ func restore(data: Dictionary) -> void:
 	time_scale = data.time_scale
 
 func rebaseline() -> void:
+	if not _surface_transits.is_empty():
+		var active:=_active_transit_pairs()
+		_surface_transits.clear()
+		for pair in active:
+			var tid:=int(pair[0]); var hid:=int(pair[1])
+			_surface_transits["%d:%d"%[mini(tid,hid),maxi(tid,hid)]]=pair
 	baseline_energy = energy()
 	baseline_time = time
 	history.clear()
