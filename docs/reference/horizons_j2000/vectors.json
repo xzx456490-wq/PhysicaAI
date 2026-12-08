@@ -1,0 +1,243 @@
+{
+  "schema": 1,
+  "retrieved_utc_date": "2026-12-08",
+  "origin": {
+    "service": "NASA/JPL Horizons API",
+    "endpoint": "https://ssd.jpl.nasa.gov/api/horizons.api",
+    "documentation": "https://ssd-api.jpl.nasa.gov/doc/horizons.html",
+    "manual": "https://ssd.jpl.nasa.gov/horizons/manual.html"
+  },
+  "api_version": "1.2",
+  "scientific_sha256": "37522d927126964b7f3eb34fc16874ecddca370dbdad2773b9cdb3889e2440cc",
+  "convention": {
+    "epoch_jd_tdb": 2451545.0,
+    "time_scale": "TDB",
+    "center_naif_id": 0,
+    "reference_system": "ICRF",
+    "axes": "Ecliptic of J2000.0",
+    "frame_obliquity_arcsec": 84381.448,
+    "components": [
+      "X",
+      "Y",
+      "Z",
+      "VX",
+      "VY",
+      "VZ"
+    ],
+    "position_unit": "au",
+    "velocity_unit": "au/day",
+    "correction": "NONE",
+    "calendar": "Mixed Julian/Gregorian",
+    "scope": "single-epoch geometric body-center states"
+  },
+  "bodies": [
+    {
+      "catalog_uid": 0,
+      "target_id": 10,
+      "target_name": "Sun",
+      "center_id": 0,
+      "target_solution": "DE441",
+      "center_solution": "DE441",
+      "p_au": [
+        -0.007137179161607904,
+        -0.002795997495567612,
+        0.0002062985061910257
+      ],
+      "v_au_per_day": [
+        5.378460339618783e-06,
+        -7.406916207973516e-06,
+        -9.43429343213747e-08
+      ],
+      "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%2710%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%400%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+    },
+    {
+      "catalog_uid": 1,
+      "target_id": 399,
+      "target_name": "Earth",
+      "center_id": 0,
+      "target_solution": "DE441",
+      "center_solution": "DE441",
+      "p_au": [
+        -0.1842722784343177,
+        0.964445689270963,
+        0.0002022132246085051
+      ],
+      "v_au_per_day": [
+        -0.01720224660838933,
+        -0.003166189060532839,
+        1.064592514002072e-08
+      ],
+      "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27399%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%400%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+    },
+    {
+      "catalog_uid": 2,
+      "target_id": 499,
+      "target_name": "Mars",
+      "center_id": 0,
+      "target_solution": "mar099",
+      "center_solution": "DE441",
+      "p_au": [
+        1.383578742584744,
+        -0.01621231564658005,
+        -0.03426136426962697
+      ],
+      "v_au_per_day": [
+        0.0006768779624069969,
+        0.0151798411782796,
+        0.0003015574290837992
+      ],
+      "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27499%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%400%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+    },
+    {
+      "catalog_uid": 3,
+      "target_id": 599,
+      "target_name": "Jupiter",
+      "center_id": 0,
+      "target_solution": "jup365_merged",
+      "center_solution": "DE441",
+      "p_au": [
+        3.994040256427818,
+        2.935779784974931,
+        -0.101578984945624
+      ],
+      "v_au_per_day": [
+        -0.004562948121087195,
+        0.006435847855854325,
+        7.548691257292337e-05
+      ],
+      "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27599%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%400%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+    },
+    {
+      "catalog_uid": 4,
+      "target_id": 699,
+      "target_name": "Saturn",
+      "center_id": 0,
+      "target_solution": "sat441l",
+      "center_solution": "DE441",
+      "p_au": [
+        6.399273249217048,
+        6.567192454614989,
+        -0.3688696745701767
+      ],
+      "v_au_per_day": [
+        -0.004286506154280534,
+        0.003883395100744251,
+        0.0001025581110922691
+      ],
+      "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27699%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%400%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+    },
+    {
+      "catalog_uid": 5,
+      "target_id": 199,
+      "target_name": "Mercury",
+      "center_id": 0,
+      "target_solution": "DE441",
+      "center_solution": "DE441",
+      "p_au": [
+        -0.1372307845370601,
+        -0.450083615630924,
+        -0.02439200845186075
+      ],
+      "v_au_per_day": [
+        0.02137177412835578,
+        -0.006455396660044872,
+        -0.002487957757771483
+      ],
+      "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27199%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%400%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+    },
+    {
+      "catalog_uid": 6,
+      "target_id": 299,
+      "target_name": "Venus",
+      "center_id": 0,
+      "target_solution": "DE441",
+      "center_solution": "DE441",
+      "p_au": [
+        -0.725439475506997,
+        -0.03545030569537367,
+        0.04122048053303724
+      ],
+      "v_au_per_day": [
+        0.0008034959761149407,
+        -0.02030262561844178,
+        -0.0003235458586621571
+      ],
+      "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27299%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%400%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+    },
+    {
+      "catalog_uid": 7,
+      "target_id": 799,
+      "target_name": "Uranus",
+      "center_id": 0,
+      "target_solution": "ura184_merged",
+      "center_solution": "DE441",
+      "p_au": [
+        14.42471809676244,
+        -13.73711939965492,
+        -0.2379354688209131
+      ],
+      "v_au_per_day": [
+        0.002683627208509772,
+        0.002665254700749824,
+        -2.488379610328529e-05
+      ],
+      "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27799%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%400%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+    },
+    {
+      "catalog_uid": 8,
+      "target_id": 899,
+      "target_name": "Neptune",
+      "center_id": 0,
+      "target_solution": "nep098_merged",
+      "center_solution": "DE441",
+      "p_au": [
+        16.80491042567298,
+        -24.99455925006004,
+        0.1274288108554432
+      ],
+      "v_au_per_day": [
+        0.002584290767904936,
+        0.001769120129306571,
+        -9.611096953265e-05
+      ],
+      "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27899%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%400%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+    },
+    {
+      "catalog_uid": 9,
+      "target_id": 301,
+      "target_name": "Moon",
+      "center_id": 0,
+      "target_solution": "DE441",
+      "center_solution": "DE441",
+      "p_au": [
+        -0.1862215600840044,
+        0.9626075632308897,
+        0.000444671198490556
+      ],
+      "v_au_per_day": [
+        -0.01683057613107253,
+        -0.003588367637063646,
+        -6.634893538849906e-06
+      ],
+      "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27301%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%400%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+    }
+  ],
+  "moon_from_earth": {
+    "target_id": 301,
+    "target_name": "Moon",
+    "center_id": 399,
+    "target_solution": "DE441",
+    "center_solution": "DE441",
+    "p_au": [
+      -0.001949281649686695,
+      -0.001838126040073046,
+      0.0002424579738820632
+    ],
+    "v_au_per_day": [
+      0.0003716704773167968,
+      -0.0004221785765308054,
+      -6.645539463989926e-06
+    ],
+    "source_url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27301%27&OBJ_DATA=NO&MAKE_EPHEM=YES&EPHEM_TYPE=VECTORS&CENTER=%27500%40399%27&TLIST=%272451545.0%27&TIME_TYPE=TDB&VEC_TABLE=2&REF_SYSTEM=ICRF&REF_PLANE=ECLIPTIC&OUT_UNITS=AU-D&VEC_CORR=NONE&CSV_FORMAT=YES"
+  }
+}

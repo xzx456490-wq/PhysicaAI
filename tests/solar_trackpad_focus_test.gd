@@ -72,21 +72,39 @@ func run():
 		# Deliberately enter a *fresh* arrival per gesture so a prior failure
 		# cannot turn later probes into false positives on a free camera.
 		for move in ["pinch","wheel","left-orbit"]:
+			cmd("/总览"); cmd("/跳过")
 			cmd("/聚焦 "+body_name)
 			if lab.flight_start_us<0:
 				ck("fixture starts in flight before "+move,false);continue
+			# Sample an early point of the actual follow flight, without slow
+			# renderer frame pacing changing which section is exercised.
+			lab.flight_start_us=Time.get_ticks_usec()-320000
+			lab.update_camera()
+			var started:int=lab.flight_start_us
+			var shown_before:float=lab.shown_distance
 			var goal_zoom:float=lab.distance; var yaw:float=lab.azimuth
 			match move:
 				"pinch": pinch(1.1)
 				"wheel": button(MOUSE_BUTTON_WHEEL_UP,true,q);button(MOUSE_BUTTON_WHEEL_UP,false,q)
 				"left-orbit": drag(MOUSE_BUTTON_LEFT,MOUSE_BUTTON_MASK_LEFT)
-			var did_act:bool=not is_equal_approx(lab.azimuth,yaw) if move=="left-orbit" else lab.distance<goal_zoom
-			ck(body_name+" "+move+" during arrival acts, stays following",did_act and locked(body_name) and lab.flight_start_us<0)
+			if move=="left-orbit":
+				ck(body_name+" left-orbit during arrival acts, stays following",not is_equal_approx(lab.azimuth,yaw) and locked(body_name))
+			else:
+				var zoom_ratio:float=1.0/1.1 if move=="pinch" else 0.88
+				ck(body_name+" "+move+" during arrival retargets zoom without skipping",is_equal_approx(lab.distance,goal_zoom*zoom_ratio)
+					and locked(body_name) and lab.flight_start_us==started and lab.shown_distance>shown_before*0.80
+					and lab.shown_distance<shown_before)
+				var new_goal:float=lab.distance
+				cmd("/跳过")
+				ck(body_name+" explicit skip still reaches its new zoom goal",locked(body_name)
+					and lab.flight_start_us<0 and is_equal_approx(lab.shown_distance,new_goal))
 	for pair in [["/同框 地球 月球","frame","地球","月球",0.36],["/瞄准 地球 木星","aim","地球","木星",0.5]]:
 		cmd(pair[0])
 		var u:=Vector2i(ids[pair[2]],ids[pair[3]])
+		var started:int=lab.flight_start_us
 		pan(); pinch(1.4); pan()
-		ck(pair[1]+" keeps both selected UIDs during mixed gestures",lab.pair_mode==pair[1] and lab.pair_uids==u and lab.pair_zoom<1.0)
+		ck(pair[1]+" keeps both selected UIDs and continuous flight during mixed gestures",
+			lab.pair_mode==pair[1] and lab.pair_uids==u and lab.pair_zoom<1.0 and started>=0 and lab.flight_start_us==started)
 		for _n in 15: pinch(2.0)
 		ck(pair[1]+" finite minimum and still tracking",lab.pair_mode==pair[1] and lab.pair_uids==u and is_equal_approx(lab.pair_zoom,pair[4]))
 		for _n in 16: pinch(0.5)

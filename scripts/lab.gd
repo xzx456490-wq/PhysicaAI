@@ -407,12 +407,11 @@ func _minimum_focus_distance() -> float:
 	if focus_id < 0: return 1e-5
 	return 1.12*(focus_physical_anchor if focus_physical_anchor > 0.0 and not orbital_closeup and not solar_closeup else focus_radius)
 
-# Zoom alone may blend authoring radius into the real 1:1 sphere. Both ends
-# increase apparent radius as we move inward for a single focused subject.
+# Zoom may blend authoring radius into the real 1:1 sphere while following
+# one body. A two-body framing is a different view: keep its entry scale
+# through the whole dolly so a 24× reduction cannot outpace a 2× zoom-in.
 func _photo_art_amount(zoom: float) -> float:
-	if orbital_closeup or solar_closeup: return 1.0
-	if not pair_mode.is_empty(): return smoothstep(0.36,0.85,pair_zoom) if pair_mode == "frame" else 1.0
-	if earth_moon_composed: return smoothstep(0.42,0.82,earth_moon_zoom)
+	if orbital_closeup or solar_closeup or not pair_mode.is_empty() or earth_moon_composed: return 1.0
 	if focus_id >= 0 and focus_physical_anchor > 0.0:
 		var inner := maxf(1e-9,focus_physical_anchor*2.6)
 		var outer := maxf(inner*1.01,focus_radius*3.8)
@@ -1844,7 +1843,11 @@ func solar_rotate(delta: Vector2) -> void:
 	update_camera()
 
 func solar_zoom(multiplier: float) -> void:
-	_settle_before_follow_gesture()
+	# During an active follow flight, adjust its destination without dropping
+	# the current interpolation. Finishing first would jump from the displayed
+	# camera to the distant destination on even a small first pinch or wheel.
+	if flight_start_us >= 0 and not _has_follow_target():
+		interrupt_flight()
 	if not pair_mode.is_empty():
 		pair_zoom = clampf(pair_zoom * multiplier, 0.5 if pair_mode == "aim" else 0.36, 50.0)
 	elif earth_moon_composed:
