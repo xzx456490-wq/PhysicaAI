@@ -12,6 +12,7 @@ varying vec3 axis_x;
 varying vec3 axis_z;
 varying float apparent;
 varying float world_radius;
+varying float close_lens;
 
 void vertex() {
 	vec3 center = MODELVIEW_MATRIX[3].xyz;
@@ -27,6 +28,7 @@ void vertex() {
 	world_radius = shadow_radius*s;
 	float q = min(0.94, world_radius/max(0.000001,length(center)));
 	apparent = inversesqrt(1.0-q*q);
+	close_lens = smoothstep(0.092,0.153,q);
 	MODELVIEW_MATRIX = mat4(vec4(right*s,0.0), vec4(up*s,0.0), vec4(facing*s,0.0), vec4(center,1.0));
 }
 
@@ -72,12 +74,13 @@ vec3 emitter(vec2 ray, vec3 n, float b, float phi, out float opacity, out float 
 	float sharp = 1.0-smoothstep(0.32,1.65,length(fwidth(fil_q)));
 	float filaments = (noise2(fil_q)-0.5)*sharp;
 	float speedsign = dot(cross(n,direction),vec3(0.0,0.0,1.0));
-	float boost = pow(1.0/(1.0-0.10*speedsign/sqrt(max(1.0,r))),2.0);
+	float boost = pow(1.0/(1.0-mix(0.10,0.028,close_lens)*speedsign/sqrt(max(1.0,r))),2.0);
 	float core = 1.30*exp(-1.08*delta);
 	float tails = 0.28*exp(-0.54*delta);
-	float glow = density*(core+tails)*(0.58+0.38*veins+0.22*shear+0.38*filaments)*boost;
+	float glow = density*(core+tails)*(0.58+0.38*veins+0.22*shear+0.38*filaments)*boost*(1.0+0.39*close_lens);
 	vec3 temperature = mix(vec3(0.65,0.75,1.02),vec3(1.10,0.98,0.85),0.80*exp(-0.61*delta));
-	opacity = density*0.72;
+	temperature = mix(temperature,vec3(1.09,0.98,0.87),0.57*close_lens);
+	opacity = density*mix(0.72,0.50,close_lens);
 	depth = max(0.0,r*direction.z) * smoothstep(0.03,0.18,density);
 	return temperature*glow;
 }
@@ -127,7 +130,10 @@ void fragment() {
 	float broad_glare = exp(-0.10*b*b)*smoothstep(0.95,1.42,b);
 	float long_glare = exp(-0.15*reach*reach-1.35*height*height)*smoothstep(0.99,1.55,b);
 	float blue_haze = (0.031*broad_glare+0.032*long_glare*edge_on);
-	vec3 light = images.rgb + vec3(0.66,0.78,1.0)*blue_haze;
+	float lens_veil = close_lens * smoothstep(0.96,1.16,b)
+		* (0.088*exp(-0.29*(b-1.05)*(b-1.05))
+		+ 0.035*exp(-0.052*b*b-0.52*height*height)*edge_on);
+	vec3 light = images.rgb + vec3(0.58,0.70,1.0)*(blue_haze+lens_veil);
 	// Approximate an optical spread of hot disk light with nearby samples of
 	// the same path table. A separate low-frequency layer softens sharp
 	// caustics without blurring the stellar field or the application UI.
@@ -137,12 +143,20 @@ void fragment() {
 			+ 0.66*(bloom_radiance(b+0.28,phi+PI)+bloom_radiance(max(0.04,b-0.28),phi+PI));
 		float near_crossing = smoothstep(0.07,0.19,abs(normal.z));
 		float symmetric_fade = mix(0.30,1.0,near_crossing);
-		light += vec3(0.90,0.91,1.0)*0.225*lobe*symmetric_fade*smoothstep(0.82,1.06,b);
+		light += vec3(0.90,0.91,1.0)*mix(0.225,0.38,close_lens)*lobe*symmetric_fade*smoothstep(0.93,1.08,b);
 	}
 	light += vec3(0.96,0.96,1.0)*thin_ring*(0.014+0.055*edge_on);
-	float dz = min(images.a*world_radius,length(VERTEX)*0.83);
+	float dz = images.a*world_radius;
+	// A near-side disk crossing is in front of the opaque silhouette. Keep
+	// its soft tail on the nearer side of the shadow depth instead of
+	// cutting away low optical density at the sphere's depth threshold.
+	if (b < 1.0 && images.a > 0.0) {
+		dz = max(dz,world_radius*sqrt(max(0.0,1.0-b*b))+0.008*world_radius);
+	}
+	dz = min(dz,length(VERTEX)*0.83);
+	light += vec3((hash2(FRAGCOORD.xy)-0.5)*0.007)*smoothstep(0.022,0.075,dot(light,vec3(0.2126,0.7152,0.0722)));
 	vec4 clip = PROJECTION_MATRIX * vec4(VERTEX + normalize(VIEW)*dz,1.0);
 	DEPTH = clamp(clip.z/clip.w,0.0,1.0);
-	ALBEDO = light;
+	ALBEDO = max(light,vec3(0.0));
 	ALPHA = (1.0-smoothstep(5.65,6.98,b));
 }

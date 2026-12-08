@@ -52,6 +52,7 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 		# The non-emitting silhouette and illustrative accretion disk do not determine capture.
 		var black := ShaderMaterial.new()
 		black.shader = preload("res://shaders/sandbox_shadow.gdshader")
+		black.set_shader_parameter("shadow_radius", radius)
 		node.material_override = black
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var disk := MeshInstance3D.new()
@@ -60,6 +61,7 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 		var patch := QuadMesh.new()
 		patch.size = Vector2.ONE * radius * 14.4
 		disk.mesh = patch
+		disk.rotation_degrees.z = 3.0
 		disk.custom_aabb = AABB(Vector3.ONE * -7.2 * radius, Vector3.ONE * 14.4 * radius)
 		disk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var emission := ShaderMaterial.new()
