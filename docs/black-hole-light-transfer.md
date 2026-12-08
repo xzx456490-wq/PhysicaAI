@@ -33,11 +33,6 @@ one dramatic angle. For physical capture vs grazing, use
 
 The saved/editor draw radius is an artistic request, not an event horizon or a world-wide scale rule.
 The renderer limits the illustrated shadow/flow above the normal portrait size (a true large horizon is never capped).
-Only a local margin around the solver's actual horizon, tide scale and material surface can switch another body into
-stable physical display units. Outside this physical neighborhood, changing only the black hole's mass cannot reset
-untouched planets' mesh radii. The capture and tidal predicates themselves do not include this margin.
-
-An older save can already contain exact-scale flags persisted by the earlier, over-wide rule. The old format cannot
-distinguish intentionally positioned/separated bodies from the bad flags; loading does not silently erase them.
-Undoing to before that edit in the original session, opening an earlier save, or starting a fresh solar system
-restores the unmodified starting scale policy.
+The selected camera scale, not a nearby body's position or mass, sets the display magnification of other bodies.
+The lower readout still reports true center-to-horizon distance and independently distinguishes tide from capture.
+Legacy close-encounter display flags load without affecting the new view or the physical state.

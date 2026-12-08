@@ -155,6 +155,7 @@ func run() -> void:
 		cmd("/聚焦 地球"); cmd("/跳过")
 		var start: float = lab.distance
 		var local_r := radius("地球")
+		var start_screen := px_radius("地球")
 		check(mode+" Earth arrival retains real Earth/Moon relative scale and both bodies",
 			follows("地球") and node_for("月球").visible and radius("地球")/radius("月球")>3.60
 			and radius("地球")/radius("月球")<3.72)
@@ -163,14 +164,14 @@ func run() -> void:
 		else:
 			for _n in 3: pan_packet(); pinch(1.23); pan_packet()
 		check(mode+" close-in with real viewport events enlarges Earth without detaching",
-			follows("地球") and lab.distance<start*0.8 and is_equal_approx(local_r,radius("地球")))
+			follows("地球") and lab.distance<start*0.8 and px_radius("地球")>start_screen)
 		if not mouse: await shot("earth-detail")
 		var walked := walk_out("地球",mouse)
 		check(mode+" return journey holds the actual Earth pivot throughout",walked.tracking and lab.distance>=FAR_DISTANCE-1e-5,lab.distance)
 		check(mode+" return keeps visible Earth/Moon shells disjoint and does not swell Earth on screen",
 			walked.moon_clear and walked.max_growth_px<0.20,walked)
 		check(mode+" far follow matches H map Earth, Sun, Mercury and all other bodies",
-			follows("地球") and exact_style(map) and px_radius("地球")>6.0 and not node_for("月球").visible,
+			follows("地球") and exact_style(map) and px_radius("地球")>4.0 and not node_for("月球").visible,
 			{"rE":radius("地球"),"rSun":radius("太阳"),"rMercury":radius("水星"),"E/Mercury":radius("地球")/radius("水星"),"Earth screen radius":px_radius("地球")})
 		check(mode+" far follows no newly latched 1x near-encounter entries",lab.capture_scale_policy().is_empty())
 		await shot("earth-far-"+mode)
@@ -182,9 +183,10 @@ func run() -> void:
 
 	cmd("/聚焦 木星"); cmd("/跳过")
 	var jupiter_start: float = lab.distance
+	var jupiter_screen := px_radius("木星")
 	for _n in 3: pinch(1.25)
 	check("control: Jupiter's portrait still works",follows("木星") and lab.distance<jupiter_start*0.8
-		and is_equal_approx(radius("木星"),lab.close_radius(slots["木星"])))
+		and px_radius("木星")>jupiter_screen)
 	var control := walk_out("木星",false,45.0)
 	check("control: Jupiter wide dolly keeps its own target and the common map display",
 		control.tracking and exact_style(map) and lab.distance>=45.0-1e-5,control)
@@ -210,12 +212,10 @@ func run() -> void:
 	cmd("/工具 "+JSON.stringify({"name":"modify_property","arguments":{"id":slots["地球"],"property":"position","value":target}}))
 	cmd("/聚焦 地球"); cmd("/跳过")
 	walk_out("地球",false)
-	var physical_r: float = app.sim.bodies[slots["地球"]].physical_radius*lab.WORLD_PER_AU
-	check("a genuine near encounter keeps both planets in metric mode; wide follow cannot override or create a fake contact",
-		radius("地球")>0.0 and is_equal_approx(radius("地球"),physical_r)
-		and is_equal_approx(radius("水星"),app.sim.bodies[slots["水星"]].physical_radius*lab.WORLD_PER_AU)
+	check("near encounter does not change the wide map or create a fake contact",
+		exact_style(map) and lab.capture_scale_policy().is_empty()
 		and Sim.distance64(app.sim.bodies[slots["地球"]].p,earth_pos)>1e-3 and app.sim.events.is_empty(),
-		{"locked":lab.capture_scale_policy(),"radius":radius("地球"),"true_radius":physical_r})
+		{"radius":radius("地球"),"same_chart":exact_style(map)})
 	cmd("/撤销")
 	home()
 	check("undo genuinely restores edited block and normal wide radius",app.sim.snapshot()==frozen and exact_style(map))

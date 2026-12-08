@@ -184,9 +184,9 @@ func run() -> void:
 	var peripheral := [ph[0]+0.001,ph[1],ph[2]]
 	var changed := tool("modify_property",{"name":"水星","property":"position","value":peripheral})
 	var moved_speed := tool("modify_property",{"name":"水星","property":"velocity","value":[0,20,0]})
-	ck("Mercury physically inside tide but not horizon uses metric scale",
+	ck("Mercury physically inside tide still uses the unchanged authoring radius at fixed camera",
 		changed.ok and moved_speed.ok and 0.001<rt and 0.001>r_s*1000.0
-		and is_equal_approx(mesh_r("水星"),float(incoming.physical_radius)*lab.WORLD_PER_AU),
+		and is_equal_approx(mesh_r("水星"),float(original["水星"].world_radius)),
 		{"tide":rt,"horizon":r_s})
 	app.local_command("/继续")
 	app._physics_process(1e-10/app.SOLAR_YEARS_PER_SECOND)

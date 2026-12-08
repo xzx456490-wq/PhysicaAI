@@ -47,10 +47,12 @@ func run():
 	var axis:Vector3=lab.camera.global_basis.x
 	var depth:Vector3=lab.camera.global_basis.z
 	var pos:=m+axis*0.0007+depth*0.00045
+	var earth_before: float = lab.visual_radius(earth)
+	var mercury_before: float = lab.visual_radius(mercury)
 	check(move_at(pos).ok,"actual position tool")
 	var er:float=lab.visual_radius(earth)
-	check(ruler.slots==Vector2i(earth,mercury) and absf(er-float(radii[0])*5.0)<1e-8,"stable 1x radius well before contact",er)
-	check(absf(lab.visual_radius(mercury)-float(radii[1])*5.0)<1e-8,"both bodies at same physical scale")
+	check(ruler.slots==Vector2i(earth,mercury) and is_equal_approx(er,earth_before),"fixed camera retains the Earth mesh well before contact",er)
+	check(is_equal_approx(lab.visual_radius(mercury),mercury_before),"fixed camera retains the other planet mesh")
 	var start:Vector2=lab.camera.unproject_position(lab.bodies_visual[earth].position)
 	var target:Vector2=lab.camera.unproject_position(lab.bodies_visual[mercury].position)
 	var button:=InputEventMouseButton.new()

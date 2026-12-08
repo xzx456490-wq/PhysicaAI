@@ -102,7 +102,8 @@ func run():
 	for bad in [0.0,-1.0,NAN,INF]: pinch(bad)
 	ck("invalid pinch factors leave camera unchanged",locked("水星") and is_equal_approx(safe,lab.distance))
 	for _n in 48: pinch(2.0)
-	ck("single-body close zoom stops outside actual drawn surface",locked("水星") and is_equal_approx(lab.distance,lab.focus_radius*1.12))
+	ck("single-body close zoom stops outside actual drawn surface",locked("水星") and is_equal_approx(lab.distance,lab.focus_physical_anchor*1.12)
+		and absf(float(lab.visual_radius(slots["水星"]))/lab.focus_physical_anchor-1.0)<1e-4)
 	for _n in 64: pinch(0.5)
 	ck("single-body far zoom stops at limit without detaching",locked("水星") and is_equal_approx(lab.distance,2.0e6))
 	for action in ["Shift+Pan","middle-drag","/解锁"]:

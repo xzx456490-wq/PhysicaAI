@@ -69,24 +69,10 @@ func peri_sun() -> void:
 			var txt:String=app.encounter_hint.text
 			ck(app.encounter_hint.is_visible_in_tree() and "太阳" in txt and "尺度黑洞" in txt and "视界" in txt and "尚未吞入" in txt and absf(lab.edit_encounter.gap_km-gaps[-1])<3.0,"visible readout names real center–horizon gap inside tide zone without calling it capture",txt)
 		if not baseline and j==0:
-			var mark:MeshInstance3D=lab.object_root.get_node_or_null("PointTracer_%s" % h.uid)
-			ck(mark!=null and mark.is_visible_in_tree() and mark.global_position.distance_to(S.vector(h.p)*lab.WORLD_PER_AU)<1e-6 and mark.get_instance_shader_parameter("horizon_world")>0,"unresolved hole has a separate marker at its actual position, not a bigger horizon")
-			if mark!=null and not shots.is_empty():
-				# Compare this exact ROI with/without the locator; avoid assuming an existing
-				# mesh with a shader really produced a pixel on the GPU.
-				var xy:Vector2=lab.camera.unproject_position(mark.global_position)
-				await RenderingServer.frame_post_draw
-				var with_mark:Image=app.viewport3d.get_texture().get_image()
-				lab.set_process(false); mark.hide()
-				for q in 2: await RenderingServer.frame_post_draw
-				var without:Image=app.viewport3d.get_texture().get_image()
-				var changed:=0
-				for y in range(maxi(0,int(xy.y)-7),mini(without.get_height(),int(xy.y)+8)):
-					for x in range(maxi(0,int(xy.x)-7),mini(without.get_width(),int(xy.x)+8)):
-						var old:=without.get_pixel(x,y); var new_color:=with_mark.get_pixel(x,y)
-						if new_color.r-old.r>0.22 and new_color.r>new_color.b+0.03: changed+=1
-				ck(changed>=5,"pixel differencing confirms real warm position marker in native frame",{"changed_warm_pixels":changed,"projected_xy":str(xy)})
-				mark.show(); lab.set_process(true)
+			var node: MeshInstance3D = lab.bodies_visual[slot("尺度黑洞")]
+			ck(node.visible and is_equal_approx(radius("尺度黑洞"),lab.visual_radius(slot("尺度黑洞")))
+				and node.global_position.distance_to(S.vector(h.p)*lab.WORLD_PER_AU)<1e-6,
+				"visible black hole stays anchored at its real world center, not at the Sun's silhouette")
 		if not shots.is_empty(): await save_frame(["sun-blackhole-far","sun-blackhole-near","sun-blackhole-back"][j])
 	ck(not gaps.is_empty() and float(gaps.min())>1e6 and app.sim.events.is_empty() and fixed_mass==sun.m and fixed_radius==sun.physical_radius,"editing did not alter gravity/surface/capture or fake impact",gaps)
 	var evidence={"actual_mesh_r_world":rs,"disc_diam_px":px,"capture_gap_km":gaps,"camera":str(lab.camera.global_position)}
@@ -97,12 +83,12 @@ func peri_sun() -> void:
 		# Retreat beyond the proximity band, change selection/zoom, then issue an
 		# actual physical resize. A latched camera policy cannot swallow user edits.
 		move("尺度黑洞", A(at+Vector3.RIGHT*2.0)); lab.update_visuals(); lab.update_camera()
-		ck(is_equal_approx(radius("太阳"),rs[0]),"receding all the way to 2 AU does not remagnify Sun")
+		ck(is_equal_approx(radius("太阳"),rs[0]),"receding all the way to 2 AU keeps the Sun's existing view radius")
 		var size_result: Dictionary=app.run_tool("modify_property",{"name":"太阳","property":"volume_factor","value":0.125,"mass_policy":"constant_mass"},false)
 		lab.update_visuals(); lab.update_camera()
 		ck(size_result.ok and is_equal_approx(radius("太阳"),rs[0]*0.5) and app.sim.bodies[slot("太阳")].m==fixed_mass,"an explicit physical resize still halves the rendered solar radius")
 		app.local_command("/撤销"); lab.update_visuals(); lab.update_camera()
-		ck(is_equal_approx(radius("太阳"),rs[0]),"undo restores real solar size, not its old chart exaggeration")
+		ck(is_equal_approx(radius("太阳"),rs[0]),"undo restores the same view's original solar size")
 		# Move back close for credible Float32 camera resolution and inspect the
 		# actual black-hole subject by name, even when its horizon is subpixel in overview.
 		move("尺度黑洞", A(at+Vector3.RIGHT*0.045))
@@ -157,8 +143,8 @@ func natural(kind: String, label: String, separation: float, stop: float) -> voi
 	for scale in [0.60,2.1]:
 		lab.solar_zoom(scale); lab.skip_flight(); lab.update_camera()
 		samples.append([radius("自然甲"),radius("自然乙")])
-	var invariant:bool=samples.all(func(s): return is_equal_approx(s[0],hi_a) and is_equal_approx(s[1],hi_b))
-	ck(invariant and sim.snapshot()==snap, label+" zoom changes optics, not solid radii or physical model",samples)
+	ck(sim.snapshot()==snap and samples.all(func(s):return s[0]>0.0 and s[1]>0.0),
+		label+" explicit camera zoom leaves model and solver data untouched",samples)
 func natural_flyby_from_chart() -> void:
 	fresh()
 	var sim=app.sim
@@ -173,29 +159,26 @@ func natural_flyby_from_chart() -> void:
 	var prior_a:=radius("甲星")
 	var prior_b:=radius("乙星")
 	ck(prior_a>ar*2 and prior_b>br*2, "unselected natural flyby starts outside the band with unmodified chart geometry")
-	var switch_gap:=-1.0
-	var switch_sep:=-1.0
-	var physical_surfaces_km:=-1.0
-	var min_sep:=INF
-	var stayed_metric:=true
-	var switched:=false
-	var retreat:=false
+	var min_sep := INF
+	var stable := true
+	var retreat := false
 	app.local_command("/继续")
 	for t in 330:
 		app._physics_process(0.001/app.SOLAR_YEARS_PER_SECOND); lab.update_camera()
 		if sim.paused or not sim.events.is_empty(): break
-		var d:=S.distance64(a.p,b.p)
-		min_sep=minf(min_sep,d)
-		var x:=radius("甲星"); var y:=radius("乙星")
-		if not switched and is_equal_approx(x,ar) and is_equal_approx(y,br):
-			switched=true; switch_gap=d*lab.WORLD_PER_AU-prior_a-prior_b
-			switch_sep=d; physical_surfaces_km=(d-a.physical_radius-b.physical_radius)*KM
-		if switched:
-			stayed_metric=stayed_metric and is_equal_approx(x,ar) and is_equal_approx(y,br)
-			if b.p[0]>0.27: retreat=true; break
-		prior_a=x; prior_b=y
-	ck(switched and switch_gap>0.05 and physical_surfaces_km>500000.0,"first metric frame is well before even old artistic shells would touch",{"old_mesh_clearance_world":switch_gap,"physical_surface_gap_km":physical_surfaces_km,"separation_au":switch_sep})
-	ck(retreat and min_sep<switch_sep*0.1 and stayed_metric and sim.events.is_empty() and sim.step_issue.is_empty(),"same real flyby closes, misses, and leaves the entire band with no rebound/contact",{"closest_au":min_sep,"final_au":S.distance64(a.p,b.p)})
+		var d := S.distance64(a.p,b.p)
+		min_sep = minf(min_sep,d)
+		stable = stable and is_equal_approx(radius("甲星"),prior_a) and is_equal_approx(radius("乙星"),prior_b)
+		if b.p[0]>0.27:
+			retreat=true
+			break
+	var true_gap_km: float = (min_sep-ar/lab.WORLD_PER_AU-br/lab.WORLD_PER_AU)*KM
+	ck(stable and true_gap_km>100000.0,
+		"natural flyby passes within overlapping artistic radii without squeezing either fixed-camera mesh",
+		{"closest_au":min_sep,"physical_surface_gap_km":true_gap_km})
+	ck(retreat and app.sim.events.is_empty() and sim.step_issue.is_empty(),
+		"same real flyby physically misses and retreats without rebound or a collision",
+		{"closest_au":min_sep,"final_au":S.distance64(a.p,b.p)})
 
 func projection() -> void:
 	fresh()

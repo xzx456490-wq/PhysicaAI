@@ -36,7 +36,7 @@ func _latest_event() -> int:
 	return 0 if lab == null or lab.sim == null or lab.sim.events.is_empty() else int(lab.sim.events.back().event_id)
 
 func watch(uid: int) -> void:
-	lab.lock_position_scale(uid)
+	lab.note_position_edit(uid)
 	edited = uid
 	notice_until = 0
 	last_event = _latest_event()
@@ -166,6 +166,11 @@ func refresh(force := false) -> void:
 		var outcome := "未吞入" if hole else "未碰撞"
 		detail = ("仅投影重合 · " if best_projection == 2 else ("亮盘是光 · " if best_projection == 1 else ""))+outcome
 		if lab.sim.paused: detail += " · 暂停摆位"
+	var exact_a := float(a.get("physical_radius",0.0))*float(lab.WORLD_PER_AU)
+	var exact_b := float(b.get("physical_radius",0.0))*float(lab.WORLD_PER_AU)
+	if (exact_a > 0.0 and exact_b > 0.0 and absf(float(lab.visual_radius(winner.x))/exact_a-1.0)<0.001
+			and absf(float(lab.visual_radius(winner.y))/exact_b-1.0)<0.001):
+		detail += " · 近遇实尺"
 
 func _km(number: float) -> String:
 	# Never round a small positive clearance to “0 km”.
