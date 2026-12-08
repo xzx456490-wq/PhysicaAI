@@ -175,6 +175,8 @@ func refresh(force := false) -> void:
 	else:
 		var outcome := "未吞入" if hole else "未碰撞"
 		detail = ("仅投影重合 · " if best_projection == 2 else ("亮盘是光 · " if best_projection == 1 else ""))+outcome
+		if hole and best_projection > 0 and surface > 0.0 and d > surface:
+			detail += " · 放大显示，真实尚未接触"
 		if lab.sim.paused: detail += " · 暂停摆位"
 	var exact_a := float(a.get("physical_radius",0.0))*float(lab.WORLD_PER_AU)
 	var exact_b := float(b.get("physical_radius",0.0))*float(lab.WORLD_PER_AU)
