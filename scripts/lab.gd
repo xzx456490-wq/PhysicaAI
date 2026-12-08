@@ -260,13 +260,16 @@ func placement_physical_disc(id: int, ids: Vector2i) -> bool:
 # Display-size policy only. Spend a fraction of each pair's *unused surface
 # gap* on artistic magnification. The sum of both allowances stays below 1.
 # A real contact exhausts that budget: the solid discs then draw at true size.
-func _safe_disc_radius(id: int, ids: Vector2i, wanted: float, gallery: float) -> float:
+func _safe_disc_radius(id: int, ids: Vector2i, wanted: float) -> float:
 	var b: Dictionary = sim.bodies[id]
 	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
 	if physical <= 0.0: return wanted
 	var is_added_moon: bool = b.get("kind") == "moon" and id != ids.y
 	var draw := maxf(physical, minf(wanted, physical * EARTH_MOON_DRAW_SCALE) if is_added_moon else wanted)
-	var share := lerpf(0.33, 0.14, gallery) if b.get("kind") == "star" else 0.40
+	# A fixed star allowance leaves the art-directed diameter unconstrained
+	# throughout a normal Mercury orbit. Only a genuine close approach or
+	# oversized edit may reclaim magnification. Even two stars spend <100%.
+	var share := 0.48 if b.get("kind") == "star" else 0.40
 	for j in sim.bodies.size():
 		if j == id: continue
 		# This close pair already has its own common magnification; shrinking
@@ -289,7 +292,7 @@ func _disc_radius_at(id: int, ids: Vector2i, pair_scale: float, gallery: float) 
 	else:
 		var style := float(OVERVIEW_DISC_SCALE.get(b.name, 0.66 if b.get("kind") == "star" else 3.3))
 		wanted *= lerpf(1.0, style, gallery)
-	return _safe_disc_radius(id, ids, wanted, gallery)
+	return _safe_disc_radius(id, ids, wanted)
 
 func close_radius(id: int) -> float:
 	var ids := _earth_moon_ids()

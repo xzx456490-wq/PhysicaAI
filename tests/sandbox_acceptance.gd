@@ -129,7 +129,7 @@ func run() -> void:
 		app.lab.skip_flight()
 		app.transcript.hide()
 		sim.paused = false
-		app._physics_process(0.00005)
+		app._physics_process(0.00005 / app.SOLAR_YEARS_PER_SECOND)
 		sim.paused = true
 	var event: Dictionary = sim.events[-1] if sim.events.size() > impacts else {}
 	check("head-on high energy contact triggers a real topology event", left.ok and right.ok and event.get("type", "") in ["fragment", "fragmentation"], {"event": event})
