@@ -61,10 +61,10 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 		patch.size = Vector2.ONE * radius * 10.0
 		disk.mesh = patch
 		disk.custom_aabb = AABB(Vector3.ONE * -5.0 * radius, Vector3.ONE * 10.0 * radius)
-		disk.rotation_degrees = Vector3(20.0, 0.0, 15.0)
 		disk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var emission := ShaderMaterial.new()
 		emission.shader = SandboxAccretion
+		emission.set_shader_parameter("light_lut", preload("res://assets/black_hole_light_lut.png"))
 		emission.set_shader_parameter("shadow_radius", radius)
 		disk.material_override = emission
 		node.add_child(disk)

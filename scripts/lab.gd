@@ -357,7 +357,8 @@ func focus_body(id: int) -> bool:
 	focus_id = id
 	focus_radius = close_radius(id)
 	target = bodies_visual[id].position
-	distance = focus_radius * (9.5 if sim.bodies[id].get("kind") == "black_hole" else (7.0 if sim.bodies[id].name == "土星" else 3.8))
+	var is_hole: bool = sim.bodies[id].get("kind") == "black_hole"
+	distance = focus_radius * (11.8 if is_hole else (7.0 if sim.bodies[id].name == "土星" else 3.8))
 	azimuth = sun_heading(id) + 0.7
 	elevation = 0.24
 	var pair := _earth_moon_ids()
@@ -388,10 +389,11 @@ func focus_body(id: int) -> bool:
 	if id == pair.y and pair.x >= 0:
 		var side := _earth_moon_side(pair)
 		azimuth = atan2(side.x, side.z)
-	if sim.bodies[id].get("kind") == "black_hole":
-		# Showcase the disk obliquely rather than accidentally edge-on.
+	if is_hole:
+		# A shallow angle shows the thin near-side stripe and both lensed arcs.
+		# This is only the initial framing; the orbit camera remains free.
 		azimuth = 0.85
-		elevation = 0.64
+		elevation = 0.075
 	update_camera()
 	return true
 

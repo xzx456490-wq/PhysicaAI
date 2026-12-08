@@ -44,13 +44,13 @@ func run() -> void:
 	app.lab.celestial.update(1.5)
 	var id: int = result.id
 	var angles := [
-		["inclined", 0.55, 0.07], ["edge", 0.5, -0.33], ["face", 0.5, 1.3],
-		["default", app.lab.azimuth, app.lab.elevation],
+		["inclined", 0.55, 0.07], ["edge", 0.5, -0.09], ["face", 0.5, 1.3],
+		["default", app.lab.azimuth, app.lab.elevation], ["three_quarter", 2.10, 0.37],
 	]
 	for view in angles:
 		app.lab.azimuth = float(view[1])
 		app.lab.elevation = float(view[2])
-		app.lab.distance = app.lab.visual_radius(id) * 13.5
+		app.lab.distance = app.lab.visual_radius(id) * (11.8 if view[0] == "default" else 13.5)
 		app.lab.skip_flight()
 		app.lab.update_camera()
 		for i in 2:
