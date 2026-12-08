@@ -95,6 +95,7 @@ var pair_aim_offset := 0.54
 var pair_marks: Array[MeshInstance3D] = []
 const EARTH_MOON_DRAW_SCALE := 24.0
 const WORLD_PER_AU := 5.0
+const FOLLOW_MAP_DISTANCE_AU := 3.2
 # 2.4% Earth atmosphere inflation plus margin outside the near plane.
 const EARTH_MOON_CAMERA_MARGIN := 1.065
 var flight_start_us := -1
@@ -437,7 +438,15 @@ func _point_tracer(i: int, enabled: bool, horizon: float) -> void:
 	mark.set_instance_shader_parameter("horizon_world",horizon)
 	mark.show()
 
-func _disc_radius_at(id: int, ids: Vector2i, gallery: float, planet_amount: float, earth_amount: float) -> float:
+# A photographic-to-map dolly traverses orders of magnitude. Blend radius
+# ratios in log space so Earth's 24x to 920x handoff does not make its disc
+# grow in screen space while the observer backs away.
+func _display_radius_mix(near: float, wide: float, amount: float, geometric: bool) -> float:
+	if geometric and near > 0.0 and wide > 0.0:
+		return near*pow(wide/near,amount)
+	return lerpf(near,wide,amount)
+
+func _disc_radius_at(id: int, ids: Vector2i, gallery: float, planet_amount: float, earth_amount: float, geometric := false) -> float:
 	var b: Dictionary = sim.bodies[id]
 	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
 	var parcel_draw := float(tidal_parcels.get(int(b.get("uid",-1)),{}).get("parcel_draw",0.0))
@@ -445,9 +454,9 @@ func _disc_radius_at(id: int, ids: Vector2i, gallery: float, planet_amount: floa
 	if _metric_uids.has(int(b.uid)): return physical
 	var wanted := float(b.radius) * 2.0
 	if _uses_earth_moon_radius(id, ids):
-		wanted = physical * lerpf(EARTH_MOON_DRAW_SCALE, OVERVIEW_PLANET_MAG, earth_amount)
+		wanted = physical * _display_radius_mix(EARTH_MOON_DRAW_SCALE, OVERVIEW_PLANET_MAG, earth_amount, geometric)
 	elif b.get("kind") == "planet" and physical > 0.0:
-		wanted = lerpf(wanted, physical * OVERVIEW_PLANET_MAG, planet_amount)
+		wanted = _display_radius_mix(wanted, physical * OVERVIEW_PLANET_MAG, planet_amount, geometric)
 	else:
 		wanted *= lerpf(1.0, OVERVIEW_STAR_STYLE if b.get("kind") == "star" else 3.3, gallery)
 	if b.get("kind") == "moon" and id != ids.y and physical > 0.0:
@@ -1403,6 +1412,22 @@ func line_mesh(lines: Array, colors: Array) -> ImmediateMesh:
 		mesh.surface_end()
 	return mesh
 
+func _has_single_follow_map() -> bool:
+	return sim != null and sim.mode == "orbit" and focus_id >= 0 and focus_id < sim.bodies.size() and 		not impact_demo_lighting and not earth_moon_composed and pair_mode.is_empty() and 		sim.bodies[focus_id].get("kind") in ["planet","moon","star"]
+
+# Change the display policy, not the camera's target. Preserve the normal
+# initial portraits and allow enough travel to unfold larger map radii.
+func _follow_map_amount(eye_distance: float) -> float:
+	if not _has_single_follow_map(): return 0.0
+	var b: Dictionary = sim.bodies[focus_id]
+	var local_radius := close_radius(focus_id)
+	var start := maxf(0.06,local_radius*(7.25 if b.name == "土星" else 4.0))
+	var ids := _earth_moon_ids()
+	var map_radius := _disc_radius_at(focus_id,ids,1.0,1.0,1.0)
+	var growth := maxf(1.0,map_radius/maxf(1e-9,local_radius))
+	var finish := maxf(FOLLOW_MAP_DISTANCE_AU*WORLD_PER_AU,start*maxf(2.0,pow(growth,1.52)))
+	return smoothstep(log(start),log(finish),log(maxf(start,eye_distance)))
+
 func apply_overview_style(amount: float, planet_amount: float, eye: Vector3) -> void:
 	if not is_equal_approx(shown_overview_amount, amount):
 		overview_sky.set_shader_parameter("overview_light", amount)
@@ -1414,6 +1439,8 @@ func apply_overview_style(amount: float, planet_amount: float, eye: Vector3) -> 
 	if sim != null and sim.mode == "orbit":
 		var ids := _earth_moon_ids()
 		var earth_amount := planet_amount
+		var follow_dolly := _has_single_follow_map()
+		var follows_earth := follow_dolly and focus_id == ids.x
 		if mini(ids.x,ids.y) >= 0 and maxi(ids.x,ids.y) < bodies_visual.size():
 			var earth: Node3D = bodies_visual[ids.x]
 			var moon: MeshInstance3D = bodies_visual[ids.y]
@@ -1425,17 +1452,22 @@ func apply_overview_style(amount: float, planet_amount: float, eye: Vector3) -> 
 			var span := offset.length()
 			var inner := clampf(25.0*span,0.18,0.42)
 			var outer := clampf(60.0*span,0.53,0.77)
-			earth_amount *= pow(smoothstep(inner,outer,eye.distance_to(earth.position)),3.5)
+			# A locked Earth camera already starts a longer log-distance
+			# handoff just outside the portrait. Do not apply the much later
+			# free-camera handoff a second time. The same Moon shell / fade
+			# test below still guards local clearance.
+			if not follows_earth:
+				earth_amount *= pow(smoothstep(inner,outer,eye.distance_to(earth.position)),3.5)
 			# Label the real surface near-side toward Earth, with an approximate
 			# fixed north. This material-only orientation approximates tidal lock.
 			var near_side := Vector3(-offset.x,0.0,-offset.z).normalized()
 			if near_side.length_squared()>0.5 and moon.material_override is ShaderMaterial:
 				moon.material_override.set_shader_parameter("near_side",near_side)
-		elif ids.x >= 0 and ids.x < bodies_visual.size():
+		elif not follows_earth and ids.x >= 0 and ids.x < bodies_visual.size():
 			earth_amount *= smoothstep(0.20,1.00,eye.distance_to(bodies_visual[ids.x].position))
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
 			var base: float = bodies_visual[i].get_meta("mesh_radius")
-			var radius := _disc_radius_at(i, ids, amount, planet_amount, earth_amount)
+			var radius := _disc_radius_at(i, ids, amount, planet_amount, earth_amount, follow_dolly)
 			# A true point probe has no solid to draw. Do not install a
 			# singular transform on it; resolved dust uses its optically
 			# separate parcel footprint above.
@@ -1774,6 +1806,9 @@ func update_camera() -> void:
 	var a := shown_angles.x
 	var e := shown_angles.y
 	var ray := Vector3(sin(a) * cos(e), sin(e), cos(a) * cos(e))
+	var follow_map := _follow_map_amount(shown_distance)
+	gallery = maxf(gallery,follow_map)
+	planet_amount = maxf(planet_amount,follow_map)
 	apply_overview_style(gallery, planet_amount, shown_pivot + ray * shown_distance)
 	_clear_earth_moon_eye(ray)
 	# Keep the eye representably outside a microscopic focus target when
