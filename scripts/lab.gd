@@ -361,6 +361,30 @@ func focus_body(id: int) -> bool:
 	azimuth = sun_heading(id) + 0.7
 	elevation = 0.24
 	var pair := _earth_moon_ids()
+	if id == pair.x and pair.y >= 0:
+		# Choose the Earth portrait *once*. Do not slave the camera to the
+		# orbit: after arrival the viewer is free to rotate, zoom or see an eclipse.
+		var axis: Vector3 = bodies_visual[pair.y].position - target
+		var separation := axis.length()
+		if separation > 0.0 and separation < focus_radius * 5.5:
+			var side := _earth_moon_side(pair)
+			# side is perpendicular to the separation; tilt towards the
+			# orbital normal to keep the Moon nearly horizontal in the shot.
+			var normal := side.cross(axis.normalized()).normalized()
+			if normal.y < 0.0: normal = -normal
+			var eye_dir := (side + 0.16 * normal).normalized()
+			azimuth = atan2(eye_dir.x, eye_dir.z)
+			elevation = asin(clampf(eye_dir.y, -0.995, 0.995))
+			var aspect := get_viewport().get_visible_rect().size.aspect()
+			var ty := tan(deg_to_rad(camera.fov * 0.5))
+			var right := Vector3.UP.cross(eye_dir).normalized()
+			var up := eye_dir.cross(right)
+			var limb := close_radius(pair.y)
+			# Earth remains the subject and its center stays at the pivot.
+			# Fit the satellite too, unless the user moved it far out of this system.
+			var fit_x := (absf(axis.dot(right)) + limb) / (ty * aspect)
+			var fit_y := (absf(axis.dot(up)) + limb) / ty
+			distance = maxf(distance, maxf(fit_x, fit_y) * 1.13 + limb)
 	if id == pair.y and pair.x >= 0:
 		var side := _earth_moon_side(pair)
 		azimuth = atan2(side.x, side.z)
@@ -1306,6 +1330,52 @@ func _build_earth_locator() -> void:
 		mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mark)
 		pair_marks.append(mark)
+
+# Bottom-composer context, not a second Moon or an always-on map overlay.
+# Read projected *real centers* from the current camera; never shift them.
+func lunar_view_hint() -> String:
+	if sim == null or camera == null or earth_moon_composed or not pair_mode.is_empty(): return ""
+	var ids := _earth_moon_ids()
+	if mini(ids.x, ids.y) < 0 or maxi(ids.x, ids.y) >= bodies_visual.size(): return ""
+	if focus_id >= 0 and focus_id != ids.x: return ""
+	var earth: Vector3 = bodies_visual[ids.x].position
+	var moon: Vector3 = bodies_visual[ids.y].position
+	var vp := get_viewport().get_visible_rect()
+	if camera.is_position_behind(earth): return ""
+	var ep := camera.unproject_position(earth)
+	var er := visual_radius(ids.x)
+	var ep_radius := ep.distance_to(camera.unproject_position(earth + camera.basis.x * er))
+	if focus_id != ids.x and (ep_radius < vp.size.y * 0.06 or not vp.has_point(ep)): return ""
+	if camera.is_position_behind(moon): return "月球在镜头后方"
+	var mp := camera.unproject_position(moon)
+	if not vp.has_point(mp):
+		var rp := mp.distance_to(camera.unproject_position(moon + camera.basis.x * visual_radius(ids.y)))
+		var edge := Vector2(clampf(mp.x, vp.position.x, vp.end.x), clampf(mp.y, vp.position.y, vp.end.y))
+		var where := _screen_direction(mp - vp.get_center())
+		return "月球在画面%s边缘" % where if edge.distance_to(mp) < rp else "月球在画外" + where
+	if not bodies_visual[ids.y].visible: return "地月在此尺度未分开"
+	var sight := moon - camera.position
+	var depth := sight.length()
+	if depth <= camera.near: return "月球在近裁切面内"
+	var mr := visual_radius(ids.y)
+	# Compare angular silhouettes to distinguish a genuine *full* occultation
+	# from a grazing limb. Do not draw through the foreground body.
+	for i in bodies_visual.size():
+		if i == ids.y or bodies_visual[i].has_meta("powder_uid"): continue
+		var front: Vector3 = bodies_visual[i].position - camera.position
+		var d := front.length()
+		var fr := visual_radius(i)
+		if fr <= 0.0 or d <= fr or d + fr >= depth - mr: continue
+		if front.angle_to(sight) + asin(clampf(mr/depth, 0.0, 1.0)) <= asin(clampf(fr/d, 0.0, 1.0)):
+			return "月球被" + str(sim.bodies[i].name) + "遮挡"
+	return "月球在地球" + _screen_direction(mp - ep)
+
+func _screen_direction(delta: Vector2) -> String:
+	if delta.length_squared() < 4.0: return "同一视线"
+	var d := delta.normalized()
+	var dx := ("左" if d.x < 0.0 else "右") if absf(d.x) > 0.45 else ""
+	var dy := ("上" if d.y < 0.0 else "下") if absf(d.y) > 0.45 else ""
+	return dx + dy + "方"
 
 func _update_earth_locator() -> void:
 	if earth_locator == null: return
