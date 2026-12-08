@@ -7,6 +7,7 @@ const Storage = preload("res://scripts/storage.gd")
 const AIClient = preload("res://scripts/ai_client.gd")
 const Chart = preload("res://scripts/chart.gd")
 const Timeline = preload("res://scripts/solar_collision_timeline.gd")
+const RelativeMotion = preload("res://scripts/solar_relative_motion.gd")
 var replay_source = null
 var replay_presentation: Dictionary = {}
 const TITLES = {"orbit": "行星轨道", "three_body": "八字三体", "rigid": "刚体碰撞", "lorenz": "洛伦兹吸引子", "double_pendulum": "双摆"}
@@ -643,6 +644,8 @@ func local_command(text: String) -> void:
 			var args = Router.parse_json(text.trim_prefix(command).strip_edges())
 			if args is Dictionary: run_tool("apply_scene_edits", args)
 			else: log_message("Physica", "用法：/批量修改 {\"edits\":[{\"tool\":\"modify_property\",\"arguments\":{\"name\":\"地球\",\"property\":\"mass\",\"value\":0.00001}}]}")
+		"/速度矢量", "/第三体引力":
+			if solar_only and sim.mode=="orbit": solar_motion_command(command,text,parts)
 		"/同框", "/瞄准":
 			var labels := text.trim_prefix(command).strip_edges().split("|", false) if "|" in text else parts.slice(1)
 			if labels.size() != 2:
@@ -663,7 +666,7 @@ func local_command(text: String) -> void:
 			close_collision_replay()
 		"/帮助":
 			if solar_only:
-				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n明确的修改直接应用，/撤销 恢复上一步；多项操作可用 /批量修改。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/小行星带 [斜视|俯视|近景]：程序化主带景观，不是 N 体名单。\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看视界、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/撞击演示：直接切换到三天体合并碰撞现场，/撤销 返回。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键可主动解锁并平移；自由视角可双指平移。滚轮或捏合缩放，保持当前跟随。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
+				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n明确的修改直接应用，/撤销 恢复上一步；多项操作可用 /批量修改。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/速度矢量 月球 地球（或先点选后只输参照天体；关闭：/速度矢量 关闭）。\n/第三体引力 月球 地球：瞬时差分引力，不预测。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/小行星带 [斜视|俯视|近景]：程序化主带景观，不是 N 体名单。\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看视界、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/撞击演示：直接切换到三天体合并碰撞现场，/撤销 返回。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键可主动解锁并平移；自由视角可双指平移。滚轮或捏合缩放，保持当前跟随。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
 				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
@@ -919,6 +922,41 @@ func try_earth_moon_phrase(text: String) -> bool:
 	show_earth_moon_view()
 	return true
 
+func solar_motion_command(command: String, text: String, parts: PackedStringArray) -> void:
+	var args: PackedStringArray = text.trim_prefix(command).split("|",false) if "|" in text else parts.slice(1)
+	for i in args.size(): args[i] = args[i].strip_edges()
+	if command=="/速度矢量" and args.size()==1 and args[0]=="关闭":
+		lab.orbit_vector.clear()
+		refresh_encounter_hint()
+		log_message("速度矢量","已关闭，实验未改变。")
+		return
+	var subject := -1
+	var reference := -1
+	if args.size()==2:
+		subject = Router.solar_index(sim.bodies,solar_target(args[0]))
+		reference = Router.solar_index(sim.bodies,solar_target(args[1]))
+	elif command=="/速度矢量" and args.size()==1:
+		subject = lab.selected_id
+		reference = Router.solar_index(sim.bodies,solar_target(args[0]))
+	else:
+		log_message("运动测量","用法：%s 月球 地球。需要明确观测对象及参照天体；带空格的名称用 | 分隔。" % command)
+		return
+	if mini(subject,reference)<0 or maxi(subject,reference)>=sim.bodies.size() or subject==reference:
+		log_message("运动测量","请选择两颗不同的现有天体。名称重复时用列表编号；只输参照天体需要先点选目标。")
+		return
+	if command=="/速度矢量":
+		lab.orbit_vector.pair = PackedInt64Array([int(sim.bodies[subject].uid),int(sim.bodies[reference].uid)])
+		lab.orbit_vector.refresh(lab)
+		refresh_encounter_hint()
+		log_message("速度矢量",lab.orbit_vector.summary+"。箭头显示屏幕方向，读数来自当前积分；箭长不代表飞行距离。")
+	else:
+		var measured: Dictionary = RelativeMotion.differential_third_body(sim,subject,reference)
+		if not is_finite(measured.magnitude):
+			log_message("第三体引力","当前状态不能可靠计算差分引力，实验未改变。")
+			return
+		log_message("第三体引力","%s 相对 %s：其他天体造成的瞬时差分引力加速度为 %s m/s²。已排除这两颗天体彼此的作用；没有预测轨道。"
+			% [sim.bodies[subject].name,sim.bodies[reference].name,RelativeMotion.scalar(measured.magnitude,11)])
+
 func solar_has_name(label: String) -> bool:
 	for body in sim.bodies:
 		if str(body.name).nocasecmp_to(label) == 0: return true
@@ -1113,7 +1151,8 @@ func refresh_encounter_hint() -> void:
 		return
 	var ruler = lab.edit_encounter
 	ruler.refresh()
-	if ruler.status.is_empty():
+	var motion_hint: String = lab.orbit_vector.summary
+	if ruler.status.is_empty() and motion_hint.is_empty():
 		encounter_hint.hide()
 		return
 	for slot: int in [ruler.slots.x,ruler.slots.y]:
@@ -1123,8 +1162,9 @@ func refresh_encounter_hint() -> void:
 	var can_focus := encounter_focus_uid >= 0
 	encounter_hint.mouse_filter = Control.MOUSE_FILTER_STOP if can_focus else Control.MOUSE_FILTER_IGNORE
 	encounter_hint.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if can_focus else Control.CURSOR_ARROW
-	var line := "%s  ·  %s" % [ruler.caption,ruler.detail]
+	var line := "%s  ·  %s" % [ruler.caption,ruler.detail] if not ruler.status.is_empty() else ""
 	if can_focus: line += "  ·  点击聚焦黑洞"
+	if not motion_hint.is_empty(): line += ("\n" if not line.is_empty() else "") + motion_hint
 	if line != encounter_hint.text: encounter_hint.text = line
 	encounter_hint.show()
 

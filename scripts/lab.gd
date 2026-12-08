@@ -12,6 +12,7 @@ const OVERVIEW_PLANET_MAG := 460.0
 const OVERVIEW_STAR_MAG := 56.0
 const ORBIT_COLORS = [Color("e3a46d"), Color("70c5f4"), Color("d39377"), Color("eecca0"), Color("87ccb8"), Color("aba399"), Color("f1d492"), Color("8cdbde"), Color("81aefb"), Color("c4c4bb")]
 var edit_encounter = preload("res://scripts/solar_edit_encounter.gd").new()
+var orbit_vector = preload("res://scripts/solar_relative_motion.gd").new()
 var main_belt = preload("res://scripts/main_belt.gd").new()
 var main_belt_follow := false
 var main_belt_survey := false
@@ -41,6 +42,8 @@ var render_keys: Array = [] # stable identity for tracking, not current array in
 var rigids: Array = []
 var paths: Array = [] # Draw cache and existing presentation interface.
 var _solar_paths: Array = [] # PackedFloat64Array of absolute AU triples by body UID.
+var _solar_path_starts: Array = [] # PackedByteArray; a 1 begins a disconnected stroke.
+var _solar_pending_breaks: Dictionary = {} # Stable UID -> position edit awaiting real time.
 var _trail_cache_origin_au: Array = [0.0,0.0,0.0]
 var _trail_mesh_dirty := false
 var _solar_rendered_positions: Dictionary = {} # True positions, for paused teleport detection.
@@ -232,6 +235,7 @@ func _refresh_trail_mesh() -> void:
 
 func _ready() -> void:
 	add_child(placement_cue)
+	add_child(orbit_vector)
 	var env = WorldEnvironment.new()
 	var settings = Environment.new()
 	settings.background_mode = Environment.BG_SKY
@@ -372,6 +376,7 @@ func _process(_delta: float) -> void:
 			_refresh_earth_moon_framing()
 		if focus_id >= 0 or flight_start_us >= 0 or earth_moon_composed or not pair_mode.is_empty() or main_belt_follow:
 			if not _is_solar_dragging(): update_camera()
+		if orbit_vector.pair[0] >= 0: orbit_vector.refresh(self)
 
 # The previous scene has already been committed by the integrator. Only fade
 # IN the newly created real scene; never simulate an in-between experiment,
@@ -698,22 +703,32 @@ func capture_view(include_solar_history := false) -> Dictionary:
 	var saved: Dictionary = {"focus_id": focus_id, "radius": focus_radius, "target": target, "focus_physical_anchor": focus_physical_anchor, "focus_map_anchor": focus_map_anchor,
 		"distance": distance, "azimuth": azimuth, "elevation": elevation,
 		"earth": orbital_closeup, "solar": solar_closeup, "overview": overview_composed,
-		"render_origin_au": render_origin_au.duplicate(),
+		"render_origin_au": render_origin_au.duplicate(), "relative_motion": orbit_vector.pair.duplicate(),
 		"earth_moon": earth_moon_composed, "earth_moon_zoom": earth_moon_zoom,
 		"pair_mode":pair_mode, "pair_uids":pair_uids, "pair_zoom":pair_zoom, "pair_art":pair_art, "pair_aim_roll":pair_aim_roll, "pair_aim_offset":pair_aim_offset, "belt_follow":main_belt_follow, "belt_survey":main_belt_survey, "last_placed_uid":_last_placed_uid,
 		"startup": startup_flight, "elapsed_us": Time.get_ticks_usec() - flight_start_us if flight_start_us >= 0 else -1,
 		"reveal_us": Time.get_ticks_usec() - reveal_start_us if reveal_start_us >= 0 else -1,
 		"start_pivot": start_pivot, "start_angles": start_angles,
 		"start_distance": start_distance, "start_frame": start_frame, "start_overview_amount": start_overview_amount, "start_planet_amount": start_planet_amount}
-	if include_solar_history and sim.mode=="orbit": saved["solar_paths_au"] = _bookmarked_solar_paths()
+	if include_solar_history and sim.mode=="orbit":
+		saved["solar_paths_au"] = _bookmarked_solar_paths()
+		var starts := []
+		for flags: PackedByteArray in _solar_path_starts: starts.append(flags.duplicate())
+		saved["solar_path_starts"] = starts
+		saved["solar_pending_breaks"] = _solar_pending_breaks.duplicate()
 	return saved
 
 func restore_view(saved: Dictionary) -> void:
 	if saved.is_empty(): return
 	if sim.mode == "orbit":
 		_adopt_orbit_origin(saved.get("render_origin_au", [0.0,0.0,0.0]))
+		var motion_pair: PackedInt64Array = saved.get("relative_motion",PackedInt64Array([-1,-1]))
+		if motion_pair[0]<0: orbit_vector.clear()
+		else: orbit_vector.pair = motion_pair.duplicate()
 		if saved.has("solar_paths_au"):
 			_solar_paths = saved.solar_paths_au
+			_solar_path_starts = saved.get("solar_path_starts",[])
+			_solar_pending_breaks = saved.get("solar_pending_breaks",{})
 			# Undo/replay can restore histories from a different origin.
 			# Rebuild from their immutable AU samples, never from old cached xyz.
 			_reproject_solar_paths()
@@ -861,6 +876,7 @@ func make_stars() -> void:
 
 func clear_objects() -> void:
 	cancel_solar_edit()
+	orbit_vector.clear()
 	_last_placed_uid = -1
 	placement_cue.hide()
 	_point_sprites.clear()
@@ -876,6 +892,8 @@ func clear_objects() -> void:
 	pendulum_rods.clear()
 	paths.clear()
 	_solar_paths.clear()
+	_solar_path_starts.clear()
+	_solar_pending_breaks.clear()
 	_solar_rendered_positions.clear()
 	render_origin_au = [0.0,0.0,0.0]
 	main_belt.render_origin_au = render_origin_au
@@ -950,6 +968,8 @@ func rebuild_visuals() -> void:
 	pendulum_rods.clear()
 	paths.clear()
 	_solar_paths.clear()
+	_solar_path_starts.clear()
+	_solar_pending_breaks.clear()
 	_solar_rendered_positions.clear()
 	celestial.clear()
 	if sim.mode in ["orbit", "three_body"]:
@@ -1202,6 +1222,7 @@ func _sync_body_nodes() -> void:
 	var old_nodes := {}
 	var old_paths := {}
 	var old_solar_paths := {}
+	var old_solar_starts := {}
 	var follow: String = render_keys[focus_id] if focus_id >= 0 and focus_id < render_keys.size() else ""
 	var selected_key: String = render_keys[selected_id] if selected_id >= 0 and selected_id < render_keys.size() else ""
 	for i in render_keys.size():
@@ -1209,6 +1230,7 @@ func _sync_body_nodes() -> void:
 		var uid_key: String = render_keys[i].get_slice(":",0)
 		old_paths[uid_key] = paths[i]
 		if i < _solar_paths.size(): old_solar_paths[uid_key] = _solar_paths[i]
+		if i < _solar_path_starts.size(): old_solar_starts[uid_key] = _solar_path_starts[i]
 		if not keys.has(render_keys[i]):
 			celestial.forget_body(bodies_visual[i])
 			object_root.remove_child(bodies_visual[i])
@@ -1216,6 +1238,7 @@ func _sync_body_nodes() -> void:
 	bodies_visual = []
 	paths = []
 	_solar_paths = []
+	_solar_path_starts = []
 	for i in sim.bodies.size():
 		var b: Dictionary = sim.bodies[i]
 		var key: String = keys[i]
@@ -1233,7 +1256,11 @@ func _sync_body_nodes() -> void:
 		bodies_visual.append(node)
 		var uid_key: String = key.get_slice(":",0)
 		paths.append(old_paths.get(uid_key, []))
-		if sim.mode == "orbit": _solar_paths.append(old_solar_paths.get(uid_key,PackedFloat64Array()))
+		if sim.mode == "orbit":
+			_solar_paths.append(old_solar_paths.get(uid_key,PackedFloat64Array()))
+			_solar_path_starts.append(old_solar_starts.get(uid_key,PackedByteArray()))
+	for uid in _solar_pending_breaks.keys():
+		if _body_index_by_uid(int(uid))<0: _solar_pending_breaks.erase(uid)
 	focus_id = keys.find(follow)
 	selected_id = keys.find(selected_key)
 	# A surviving UID may change its material class (a planet becoming a shard).
@@ -1401,13 +1428,21 @@ func update_visuals() -> void:
 				changed = _solar_rendered_positions.has(uid) and _solar_rendered_positions[uid] != b.p
 				rendered_now[uid] = b.p.duplicate()
 			if sim.time == previous_render_time and not paths[i].is_empty() and changed:
-				# A true model edit teleported this body, not a render-origin
-				# change. Never connect its old trail to the edited state.
-				paths[i].clear()
-				if i<_solar_paths.size(): _solar_paths[i]=PackedFloat64Array()
-				remove_teleport = true
+				if sim.mode == "orbit":
+					# Keep the actual old samples. Only the first new solver
+					# sample starts a fresh stroke; pausing/drags draw no motion.
+					var old: PackedFloat64Array = _solar_paths[i]
+					var last := old.size()-3
+					var uid := int(b.uid)
+					if last>=0 and b.p==[old[last],old[last+1],old[last+2]]:
+						_solar_pending_breaks.erase(uid) # A→B→A had no elapsed motion.
+					else: _solar_pending_breaks[uid] = true
+				else:
+					paths[i].clear()
+					remove_teleport = true
 			bodies_visual[i].position = new_position
 		_solar_rendered_positions = rendered_now
+		if orbit_vector.pair[0] >= 0: orbit_vector.refresh(self)
 		previous_render_time = sim.time
 		if remove_teleport: _refresh_trail_mesh()
 		if sim.mode == "orbit":
@@ -1444,6 +1479,10 @@ func record_trails() -> void:
 			var model_p: Array = sim.bodies[i].p
 			if _trail_cache_origin_au != render_origin_au: p = _orbit_world_in(model_p,_trail_cache_origin_au)
 			var raw: PackedFloat64Array = _solar_paths[i]
+			var starts: PackedByteArray = _solar_path_starts[i]
+			var uid := int(sim.bodies[i].uid)
+			var edited := _solar_pending_breaks.erase(uid)
+			starts.append(1 if raw.is_empty() or edited else 0)
 			raw.append(float(model_p[0]))
 			raw.append(float(model_p[1]))
 			raw.append(float(model_p[2]))
@@ -1451,7 +1490,10 @@ func record_trails() -> void:
 				raw.remove_at(0)
 				raw.remove_at(0)
 				raw.remove_at(0)
+				starts.remove_at(0)
+				starts[0] = 1
 			_solar_paths[i] = raw
+			_solar_path_starts[i] = starts
 		paths[i].append(p)
 		if paths[i].size() > 2400:
 			paths[i].pop_front()
@@ -1476,8 +1518,13 @@ func ribbon_mesh(lines: Array, colors: Array) -> ArrayMesh:
 		var points: Array = lines[i]
 		if points.size() < 2: continue
 		var offset: int = vertices.size()
+		var starts := PackedByteArray()
+		if body_history and sim.mode=="orbit" and i<_solar_path_starts.size(): starts = _solar_path_starts[i]
+		var aligned := starts.size()==points.size()
 		for j in points.size():
-			var tangent: Vector3 = points[mini(j + 1, points.size() - 1)] - points[maxi(0, j - 1)]
+			var has_before := j>0 and (not aligned or starts[j]==0)
+			var has_after := j+1<points.size() and (not aligned or starts[j+1]==0)
+			var tangent: Vector3 = points[j+1 if has_after else j]-points[j-1 if has_before else j]
 			if tangent.length_squared() < 1e-15: tangent = Vector3.RIGHT
 			var c: Color = colors[i]
 			c.a *= lerpf(0.02, 0.80, float(j) / (points.size() - 1))
@@ -1486,11 +1533,11 @@ func ribbon_mesh(lines: Array, colors: Array) -> ArrayMesh:
 				normals.append(tangent.normalized())
 				uvs.append(Vector2(side, float(j) / points.size()))
 				vertex_colors.append(c)
-			if j < points.size() - 1:
+			if has_after:
 				var base: int = offset + j * 2
 				indices.append_array(PackedInt32Array([base, base + 1, base + 2, base + 1, base + 3, base + 2]))
 	var mesh = ArrayMesh.new()
-	if vertices.is_empty(): return mesh
+	if vertices.is_empty() or indices.is_empty(): return mesh
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = vertices
@@ -1951,6 +1998,7 @@ func update_camera() -> void:
 	_update_black_hole_psf()
 	_update_earth_locator()
 	placement_cue.refresh(self)
+	if orbit_vector.pair[0] >= 0: orbit_vector.refresh(self)
 	# Close celestial views are photographic, not path overlays. The real
 	# history keeps sampling; it is fully visible in the overview.
 	var focused_celestial: bool = (focus_id >= 0 or earth_moon_composed or not pair_mode.is_empty()) and sim != null and sim.mode in ["orbit", "three_body"]
