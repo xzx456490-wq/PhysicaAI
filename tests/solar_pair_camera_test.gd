@@ -78,8 +78,11 @@ func run() -> void:
 	var c: Camera3D=lab.camera
 	ck("aim tracks second from near first",(-c.basis.z).dot(c.position.direction_to(pose("土星")))>0.999 and c.position.distance_to(pose("木星"))<c.position.distance_to(pose("土星")))
 	await capture_native("pair-aim")
+	var aim_eye: Vector3 = lab.camera.global_position
 	lab.solar_rotate(Vector2(18,7))
-	ck("manual orbit takes over aim",lab.pair_mode=="")
+	ck("manual orbit changes the aim camera without losing the pair",lab.pair_mode=="aim" and lab.camera.global_position.distance_to(aim_eye)>1e-5)
+	lab.solar_pan(Vector2(18,7))
+	ck("explicit pan takes over aim",lab.pair_mode.is_empty())
 	lab.focus_pair_uids(a,b,"frame");lab.skip_flight()
 	app.run_tool("remove_object",{"name":"土星"},false)
 	lab.update_camera()

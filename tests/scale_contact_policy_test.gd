@@ -231,7 +231,7 @@ func projection() -> void:
 	app.run_tool("modify_property",{"name":"火星","property":"velocity","value":bvel},false)
 	app.local_command("/继续"); app._physics_process(0.0000001)
 	var event:Dictionary={} if app.sim.events.is_empty() else app.sim.events[-1]
-	ck(ok.ok and event.get("type","") in ["merge","fragment"] and "火星" in [event.get("survivor"),event.get("removed")] and "金星" in [event.get("survivor"),event.get("removed")],"same actual planets genuinely contact after resume; solver not the image triggers it",event.get("type"))
+	ck(ok.ok and event.get("type","") == "merge" and not event.has("fragment_uids") and "火星" in [event.get("survivor"),event.get("removed")] and "金星" in [event.get("survivor"),event.get("removed")],"same actual planets genuinely contact after resume; solver not the image triggers it",event.get("type"))
 
 func run():
 	if not shots.is_empty():

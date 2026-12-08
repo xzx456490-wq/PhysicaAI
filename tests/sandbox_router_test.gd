@@ -57,15 +57,15 @@ func run_budget_cases() -> void:
 	var partial_comparison := Router.compare_numeric_system(app.sim, 0.10, 0.000001, 1200)
 	check("comparison shares the hard pair budget and reports only its actual overlapping elapsed time", not partial_comparison.ok and not partial_comparison.complete and not partial_comparison.has("timeline") and partial_comparison.error.contains("预算") and partial_comparison.error.contains("共同实算") and partial_comparison.orbital_pair_work <= 1200 and partial_comparison.calculated_duration > 0 and partial_comparison.calculated_duration < partial_comparison.requested_duration and partial_comparison.calculated_duration == minf(partial_comparison.first_calculated_duration, partial_comparison.second_calculated_duration) and state() == pristine)
 
-	# Force a real high-energy, already-touching impact. First pass costs one
-	# pair and creates six bodies. Their first step costs 15, not 1 or 3.
-	app.sim.bodies = [impact_body(0, "飞船A", -0.00095, 75.0), impact_body(1, "飞船B", 0.00095, -75.0)]
+	# Three bodies initially cost three pairs. Once an ordinary contact
+	# coalesces them there are two bodies left, so the rescan costs one.
+	app.sim.bodies = [impact_body(0, "飞船A", -0.00095, 75.0), impact_body(1, "飞船B", 0.00095, -75.0), impact_body(2,"远处天体",1.0,0.0)]
 	app.sim.rebaseline()
 	pristine = state()
-	var blocked: Dictionary = app.router.solar_preview({"name": "飞船A", "duration_days": 0.01}, 15)
-	check("six-fragment rescan is charged before any time can be spent", blocked.ok and not blocked.complete and blocked.calculated_days == 0.0 and blocked.stop_reason.contains("预算") and blocked.orbital_pair_work == 1 and blocked.events.size() == 1 and blocked.events[0].fragment_details.size() == 6 and state() == pristine)
-	var advanced: Dictionary = app.router.solar_preview({"name": "飞船A", "duration_days": 0.001}, 16)
-	check("same actual six-fragment impact advances when exactly enough pair budget is supplied", advanced.ok and advanced.complete and absf(advanced.calculated_days - 0.001) < 1e-8 and advanced.orbital_pair_work == 16 and advanced.events.size() == 1 and state() == pristine)
+	var blocked: Dictionary = app.router.solar_preview({"name": "飞船A", "duration_days": 0.01}, 3)
+	check("post-merge rescan needs budget before any time can be spent", blocked.ok and not blocked.complete and blocked.calculated_days == 0.0 and blocked.stop_reason.contains("预算") and blocked.orbital_pair_work == 3 and blocked.events.size() == 1 and blocked.events[0].type=="merge" and not blocked.events[0].has("fragment_uids") and state() == pristine)
+	var advanced: Dictionary = app.router.solar_preview({"name": "飞船A", "duration_days": 0.001}, 4)
+	check("same contact advances with the reduced post-merge pair count", advanced.ok and advanced.complete and absf(advanced.calculated_days - 0.001) < 1e-8 and advanced.orbital_pair_work == 4 and advanced.events.size() == 1 and state() == pristine)
 
 func run() -> void:
 	app = load("res://main.tscn").instantiate()

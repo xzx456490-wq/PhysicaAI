@@ -87,10 +87,11 @@ func impact_demo_state() -> Dictionary:
 	demo.bodies.clear()
 	var scale := 20.0
 	var speed_scale := 1.0/sqrt(scale)
+	# C starts downrange on the A+B barycentric trajectory; no event is scheduled.
 	var fixture := [
 		["撞击目标", 3e-6, [-0.004,0.0,0.0], [5.0,0.0,0.0], 0.001],
 		["撞入行星", 1e-6, [0.004,0.00065,0.0], [-2.0,0.0,0.0], 0.001],
-		["下游行星", 6e-7, [0.0103551575,0.00348806068,0.0], [0.1,0.0,0.0], 0.0005],
+		["下游行星", 6e-7, [0.0075,0.0001625,0.0], [0.1,0.0,0.0], 0.0005],
 	]
 	for n in fixture.size():
 		var seed: Array = fixture[n]
@@ -249,7 +250,6 @@ func _merge(i: int, j: int, event_time: float) -> void:
 	var measurement := CollisionTimeline.before_contact(bodies,a,b,g_constant,softening)
 	var combined: float = a.m + b.m
 	var mass_ratio: float = b.m / combined
-	var original_size := bodies.size()
 	var relative := []
 	var displacement := []
 	var center := []
@@ -281,7 +281,6 @@ func _merge(i: int, j: int, event_time: float) -> void:
 	# energy than head-on impacts. The true shock/material threshold is not modeled.
 	var binding := 0.6 * g_constant * combined * combined / maxf(total_radius, 1e-30)
 	var coupled := impact_energy * (0.15 + 0.85 * incidence)
-	var surplus := coupled - 2.0 * binding
 	var contact_position: Array = []
 	for k in 3:
 		contact_position.append(a.p[k] + normal[k] * (schwarzschild_radius_au(a.m) if capture else r_before))
@@ -292,9 +291,8 @@ func _merge(i: int, j: int, event_time: float) -> void:
 		new_draw = clampf(float(a.radius) * (combined / float(a.m)), 1e-4, 10.0)
 	elif r_before > 0.0:
 		new_draw = clampf(float(a.radius) * (total_radius/r_before), 1e-4, 10.0)
-	var pieces := []
-	if not capture and total_radius > 0.0 and surplus > 0.0:
-		pieces = _dispersal(a, b, combined, total_radius, new_draw, direction, normal, mass_ratio, incidence, surplus, binding, center, drift, mini(6, 66 - original_size))
+	# Perfectly inelastic contact: one gravitating remnant at the barycentre.
+	# The energy estimates above are timeline diagnostics, not breakup triggers.
 	a.p = center
 	a.v = drift
 	a.m = combined
@@ -302,29 +300,12 @@ func _merge(i: int, j: int, event_time: float) -> void:
 	a.radius = new_draw
 	a.last_impact_id = _next_event
 	a.impact_generation = generation
-	var record := {"event_id": _next_event, "type": "capture" if capture else ("fragment" if not pieces.is_empty() else "merge"),
+	var record := {"event_id": _next_event, "type": "capture" if capture else "merge",
 		"time": event_time, "survivor_uid": a.get("uid", -1), "removed_uid": b.get("uid", -1), "survivor": a.name, "removed": b.name,
 		"mass_after": combined, "position": center.duplicate(), "contact_position": contact_position, "impact_energy": impact_energy, "impact_speed": speed,
 		"binding_estimate": binding, "coupled_energy": coupled, "incidence": incidence, "projectile_mass_fraction": mass_ratio,
 		"impact_direction": direction, "contact_normal": normal, "parent_event_ids": parent_ids, "generation": generation}
 	bodies.remove_at(j)
-	if not pieces.is_empty():
-		var ids := []
-		var details := []
-		for n in pieces.size():
-			var piece: Dictionary = a if n == 0 else a.duplicate(true)
-			if n > 0:
-				piece.uid = allocate_uid()
-				piece.name = "碎片#" + str(piece.uid)
-				bodies.append(piece)
-			piece.merge(pieces[n], true)
-			piece.kind = "asteroid"
-			ids.append(piece.uid)
-			details.append({"uid": piece.uid, "mass_solar": piece.m, "radius_au": piece.physical_radius, "velocity_au_yr": piece.v.duplicate(), "position_au": piece.p.duplicate()})
-		record["fragment_uids"] = ids
-		record["fragment_details"] = details
-	elif not capture and surplus > 0.0:
-		record["fragment_suppressed"] = "邻近天体或数值边界限制碎片排布；以吸积近似保留质量和线动量"
 	record["measurement"] = CollisionTimeline.after_contact(measurement,bodies,a,g_constant,softening)
 	_remember_event(record,contact_before,event_time)
 
@@ -339,86 +320,6 @@ func _remember_event(record: Dictionary, contact_before: Dictionary, event_time:
 		collision_frames.append({"id":record.event_id,"before":contact_before,"after":contact_after,"softening":softening})
 		if collision_frames.size() > CollisionTimeline.FRAME_LIMIT: collision_frames.pop_front()
 	topology_revision += 1
-
-# Deterministic mass/geometry-dependent proxy, not a hydrodynamic explosion solve.
-# Removing weighted means conserves COM and net momentum; the resolved debris
-# kinetic budget is at most 30% of the coupled energy above the breakup threshold.
-func _dispersal(a: Dictionary, b: Dictionary, mass: float, radius_au: float, draw: float, axis: Array, normal: Array,
-		mass_ratio: float, incidence: float, surplus: float, binding: float, center: Array, drift: Array, capacity: int) -> Array:
-	var violence := surplus / (surplus + 2.0 * binding)
-	# A small impactor near threshold leaves most mass in a leading remnant. Greater
-	# coupled energy and a larger projectile shift mass into the other two ejecta.
-	var primary_weight := clampf(0.88 - 0.29 * violence - 0.19 * (2.0 * mass_ratio), 0.43, 0.88)
-	var count := mini(3, capacity)
-	var severity := surplus / maxf(binding * 2.0, 1e-300)
-	if capacity > 3 and incidence > 0.65 and mass_ratio >= 0.08 and severity > 90.0:
-		count = mini(capacity, 4 + int(severity > 180.0) + int(severity > 360.0))
-	if count == 2: primary_weight = maxf(primary_weight, 0.53)
-	var weights := [primary_weight]
-	var taper := (0.42 - 0.1 * (1.0 - incidence)) / (0.58 + 0.1 * (1.0 - incidence))
-	var total_tail := 0.0
-	for n in range(1, count):
-		weights.append(pow(taper, n - 1))
-		total_tail += weights[n]
-	for n in range(1, count):
-		weights[n] *= (1.0 - primary_weight) / total_tail
-	var axial := _dot(normal, axis)
-	var perpendicular := [normal[0]-axial*axis[0], normal[1]-axial*axis[1], normal[2]-axial*axis[2]]
-	var default_tangent := [-axis[2], 0.0, axis[0]] if absf(axis[1]) < 0.9 else [0.0, axis[2], -axis[1]]
-	var tangent := _bisector(perpendicular, _bisector(default_tangent, [0.0,1.0,0.0])) if _dot(perpendicular,perpendicular) > 1e-16 else _bisector(default_tangent, [0.0,1.0,0.0])
-	var directions: Array = []
-	var radii: Array = []
-	var mean := [0.0, 0.0, 0.0]
-	for n in weights.size():
-		var angle := TAU * n / float(weights.size())
-		var spread := 0.55 + 0.45 * incidence
-		var direction := []
-		for k in 3:
-			direction.append(axis[k]*cos(angle) + tangent[k]*sin(angle)*spread)
-			mean[k] += weights[n] * direction[k]
-		directions.append(direction)
-		radii.append(radius_au * pow(weights[n], 1.0/3.0))
-	var inertia := 0.0
-	for n in weights.size():
-		for k in 3:
-			directions[n][k] -= mean[k]
-			inertia += weights[n] * directions[n][k] * directions[n][k]
-	var kick := sqrt(0.6 * surplus / (mass * inertia))
-	var spacing := 0.0
-	for n in weights.size():
-		for m in range(n + 1, weights.size()):
-			spacing = maxf(spacing, 1.025 * (radii[n] + radii[m]) / distance64(directions[n], directions[m]))
-	# Spacing may create no new contact on its own: test all candidate centers
-	# with all already present bodies. Reject debris if no conservative gap fits.
-	var position_quantum := maxf(maxf(absf(center[0]), absf(center[1])), absf(center[2])) * 1e-15
-	for expand in [1.0, 1.06, 1.12, 1.18]:
-		var pieces: Array = []
-		var fits := true
-		for n in weights.size():
-			var p := []
-			var v := []
-			for k in 3:
-				p.append(center[k] + directions[n][k] * maxf(spacing, position_quantum) * expand)
-				v.append(drift[k] + directions[n][k] * kick)
-				fits = fits and is_finite(p[k]) and is_finite(v[k]) and absf(p[k]) <= 1e9 and absf(v[k]) <= 1e9
-			var piece := {"p": p, "v": v, "m": mass * weights[n], "physical_radius": radii[n], "radius": clampf(draw * radii[n]/radius_au, 1e-4, 10.0)}
-			if piece.physical_radius <= 0.0 or piece.m <= 0.0:
-				fits = false
-				break
-			for other in pieces:
-				if distance64(p, other.p) <= _contact(piece, other):
-					fits = false
-					break
-			if fits:
-				for other in bodies:
-					if is_same(other, a) or is_same(other, b): continue
-					if distance64(p, other.p) <= _contact(piece, other):
-						fits = false
-						break
-			if not fits: break
-			pieces.append(piece)
-		if fits: return pieces
-	return []
 
 func _halt(reason: String) -> void:
 	step_issue = reason

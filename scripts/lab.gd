@@ -12,6 +12,9 @@ const OVERVIEW_PLANET_MAG := 920.0
 const OVERVIEW_STAR_STYLE := 0.66
 const ORBIT_COLORS = [Color("e3a46d"), Color("70c5f4"), Color("d39377"), Color("eecca0"), Color("87ccb8"), Color("aba399"), Color("f1d492"), Color("8cdbde"), Color("81aefb"), Color("c4c4bb")]
 var edit_encounter = preload("res://scripts/solar_edit_encounter.gd").new()
+var main_belt = preload("res://scripts/main_belt.gd").new()
+var main_belt_follow := false
+var main_belt_survey := false
 # Render-only and keyed by solver UID (never by a mutable body-list slot).
 # Once the user moves a body, or two chart envelopes approach, these surfaces
 # stay at exactly one physical scale until reset/undo. Receding, changing
@@ -28,20 +31,16 @@ var trail_node: MeshInstance3D
 var grid_node: MeshInstance3D
 var bodies_visual: Array = []
 const TidalStream = preload("res://scripts/solar_tidal_stream.gd")
-const FragmentAfterglow = preload("res://scripts/solar_fragment_afterglow.gd")
 const ImpactShader = preload("res://shaders/sandbox_impact.gdshader")
-const EjectaGlintsShader = preload("res://shaders/sandbox_ejecta_glints.gdshader")
-const ImpactDustShader = preload("res://shaders/sandbox_impact_dust.gdshader")
-const BodyPowderShader = preload("res://shaders/sandbox_body_powder.gdshader")
-const BODY_POWDER_POINTS := 216
-var powder_sources: Dictionary = {} # UID -> latest genuine fragmentation record
-var powder_revision := -1
+const TidalParcelShader = preload("res://shaders/sandbox_body_powder.gdshader")
+const TIDAL_PARCEL_POINTS := 216
+var tidal_parcels: Dictionary = {} # UID -> actual black-hole tide record ONLY
+var tidal_revision := -1
 const CaptureInfall = preload("res://scripts/solar_capture_fx.gd")
 const StellarContact = preload("res://scripts/solar_stellar_impact_fx.gd")
 var impact_effects: Array = []
 var impact_demo_lighting := false
 var last_impact_id := 0
-var impact_clock := 0
 var previous_render_time := -1.0
 var render_keys: Array = [] # stable identity for tracking, not current array index
 var rigids: Array = []
@@ -52,7 +51,13 @@ var elevation: float = 0.55
 var distance: float = 18.0
 var target = Vector3.ZERO
 var selected_id: int = -1
-var dragging: bool = false
+var dragging: bool = false # Non-solar legacy controls only.
+const ALT_DRAG_MIN_PIXELS := 5.0
+var _alt_drag_uid := -1
+var _alt_drag_start_depth := 0.0
+var _alt_drag_hit := Vector3.ZERO
+var _alt_drag_body_start: Array = []
+var _last_manually_placed_uid := -1
 var solar_navigation := true
 var left_gesture := ""
 var left_origin := Vector2.ZERO
@@ -85,6 +90,8 @@ var earth_moon_zoom := 1.0
 var pair_uids := Vector2i(-1,-1)
 var pair_mode := ""
 var pair_zoom := 1.0
+var pair_aim_roll := 0.0
+var pair_aim_offset := 0.54
 var pair_marks: Array[MeshInstance3D] = []
 const EARTH_MOON_DRAW_SCALE := 24.0
 const WORLD_PER_AU := 5.0
@@ -179,6 +186,7 @@ func _ready() -> void:
 	edit_encounter.lab = self
 	edit_encounter.hide()
 	add_child(edit_encounter)
+	add_child(main_belt)
 	grid_node = MeshInstance3D.new()
 	add_child(grid_node)
 	make_grid()
@@ -244,7 +252,7 @@ func _process(_delta: float) -> void:
 	visual_time = float(now - art_clock_us) / 1000000.0
 	if sim != null and sim.mode in ["orbit", "three_body"]:
 		celestial.update(visual_time)
-		_update_powder_appearance()
+		_update_tidal_parcels()
 		if impact_demo_lighting and celestial.star_nodes.is_empty():
 			# Cinematic preview illumination, not a real star, mass or force.
 			for item in celestial.planet_materials:
@@ -253,8 +261,8 @@ func _process(_delta: float) -> void:
 			target = bodies_visual[focus_id].position
 		if earth_moon_composed:
 			_refresh_earth_moon_framing()
-		if focus_id >= 0 or flight_start_us >= 0 or earth_moon_composed or not pair_mode.is_empty():
-			update_camera()
+		if focus_id >= 0 or flight_start_us >= 0 or earth_moon_composed or not pair_mode.is_empty() or main_belt_follow:
+			if not _is_solar_dragging(): update_camera()
 
 # The previous scene has already been committed by the integrator. Only fade
 # IN the newly created real scene; never simulate an in-between experiment,
@@ -277,7 +285,7 @@ func set_quality(level: String) -> void:
 	environment.ssao_enabled = level != "eco"
 	sun_light.shadow_enabled = level != "eco"
 	celestial.update(visual_time)
-	_update_powder_appearance()
+	_update_tidal_parcels()
 
 func start_flight() -> void:
 	startup_flight = false
@@ -360,9 +368,11 @@ func _refresh_encounter_scales() -> void:
 	for i in bodies.size():
 		var b: Dictionary = bodies[i]
 		var uid := int(b.uid)
-		var solid := float(b.get("physical_radius",0.0))*WORLD_PER_AU
-		bounds[i] = solid if powder_sources.has(uid) else _chart_bound(b)
-		if powder_sources.has(uid) and solid > 0.0: lock_position_scale(uid)
+		bounds[i] = 0.0 if tidal_parcels.has(uid) else _chart_bound(b)
+		# Older saves may contain physical asteroid remnants; keep their real radius.
+		if b.get("kind") == "asteroid" and float(b.get("physical_radius",0.0)) > 0.0:
+			bounds[i] = float(b.physical_radius)*WORLD_PER_AU
+			lock_position_scale(uid)
 		live[uid] = true
 	for uid in _metric_uids.keys():
 		if not live.has(uid): _metric_uids.erase(uid)
@@ -379,7 +389,7 @@ func _refresh_encounter_scales() -> void:
 			if _metric_uids.has(ua) and _metric_uids.has(ub): continue
 			# Zero-radius debris parcels have no solid shells. Do not allow
 			# an optical dust footprint to change another body's scale.
-			if (powder_sources.has(ua) and bounds[i] == 0.0) or (powder_sources.has(ub) and bounds[j] == 0.0): continue
+			if tidal_parcels.has(ua) or tidal_parcels.has(ub): continue
 			var world_band := ENCOUNTER_MARGIN*(bounds[i]+bounds[j])
 			if (i==ids.x and j==ids.y) or (i==ids.y and j==ids.x):
 				# Normal geocentric local magnification is 24x; at system
@@ -430,7 +440,7 @@ func _point_tracer(i: int, enabled: bool, horizon: float) -> void:
 func _disc_radius_at(id: int, ids: Vector2i, gallery: float, planet_amount: float, earth_amount: float) -> float:
 	var b: Dictionary = sim.bodies[id]
 	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
-	var parcel_draw := float(powder_sources.get(int(b.get("uid",-1)),{}).get("parcel_draw",0.0))
+	var parcel_draw := float(tidal_parcels.get(int(b.get("uid",-1)),{}).get("parcel_draw",0.0))
 	if parcel_draw>0.0: return parcel_draw
 	if _metric_uids.has(int(b.uid)): return physical
 	var wanted := float(b.radius) * 2.0
@@ -618,7 +628,7 @@ func capture_view() -> Dictionary:
 		"distance": distance, "azimuth": azimuth, "elevation": elevation,
 		"earth": orbital_closeup, "solar": solar_closeup, "overview": overview_composed,
 		"earth_moon": earth_moon_composed, "earth_moon_zoom": earth_moon_zoom,
-		"pair_mode":pair_mode, "pair_uids":pair_uids, "pair_zoom":pair_zoom,
+		"pair_mode":pair_mode, "pair_uids":pair_uids, "pair_zoom":pair_zoom, "pair_aim_roll":pair_aim_roll, "pair_aim_offset":pair_aim_offset, "belt_follow":main_belt_follow, "belt_survey":main_belt_survey, "last_placed_uid":_last_manually_placed_uid,
 		"startup": startup_flight, "elapsed_us": Time.get_ticks_usec() - flight_start_us if flight_start_us >= 0 else -1,
 		"reveal_us": Time.get_ticks_usec() - reveal_start_us if reveal_start_us >= 0 else -1,
 		"start_pivot": start_pivot, "start_angles": start_angles,
@@ -639,6 +649,11 @@ func restore_view(saved: Dictionary) -> void:
 	pair_mode = saved.get("pair_mode","")
 	pair_uids = saved.get("pair_uids",Vector2i(-1,-1))
 	pair_zoom = saved.get("pair_zoom",1.0)
+	pair_aim_roll = saved.get("pair_aim_roll",0.0)
+	pair_aim_offset = saved.get("pair_aim_offset",0.54)
+	main_belt_follow = saved.get("belt_follow",false)
+	_set_main_belt_survey(saved.get("belt_survey",false))
+	_last_manually_placed_uid = int(saved.get("last_placed_uid",-1))
 	earth_moon_composed = saved.get("earth_moon",false)
 	earth_moon_zoom = saved.get("earth_moon_zoom",1.0)
 	if earth_moon_composed: _refresh_earth_moon_framing()
@@ -653,6 +668,28 @@ func restore_view(saved: Dictionary) -> void:
 	reveal_start_us = Time.get_ticks_usec() - int(saved.reveal_us) if saved.get("reveal_us", -1) >= 0 else -1
 	update_reveal(Time.get_ticks_usec())
 	update_camera()
+
+# Camera-only poses for deterministic belt samples. The close camera follows
+# one representative optical sample; no solver body or undo entry is added.
+func focus_main_belt(mode: String) -> bool:
+	var pose: Dictionary = main_belt.view_pose(sim,mode)
+	if pose.is_empty(): return false
+	_clear_pair()
+	start_flight()
+	orbital_closeup = false
+	solar_closeup = false
+	overview_composed = false
+	earth_moon_composed = false
+	focus_id = -1
+	focus_radius = 0.1
+	target = pose.target
+	distance = pose.distance
+	azimuth = pose.azimuth
+	elevation = pose.elevation
+	main_belt_follow = mode == "close"
+	_set_main_belt_survey(mode != "close")
+	update_camera()
+	return true
 
 func overview() -> void:
 	_clear_pair()
@@ -806,8 +843,8 @@ func rebuild_visuals() -> void:
 	_metric_uids.clear()
 	edit_encounter.clear()
 	_reset_impacts()
-	powder_sources.clear()
-	powder_revision = -1
+	tidal_parcels.clear()
+	tidal_revision = -1
 	if sim.mode == "rigid":
 		return
 	for n in object_root.get_children():
@@ -970,62 +1007,61 @@ func restore_rigids(states: Array) -> void:
 static func arr(v: Vector3) -> Array:
 	return [float(v.x), float(v.y), float(v.z)]
 
-func _collect_powder_lineage() -> void:
-	if powder_revision == sim.topology_revision: return
-	powder_revision = sim.topology_revision
+func _collect_tidal_parcels() -> void:
+	if tidal_revision == sim.topology_revision: return
+	tidal_revision = sim.topology_revision
 	var live := {}
 	for body in sim.bodies:
 		if body.get("kind","")=="asteroid": live[int(body.get("uid",-1))] = body
-	for uid in powder_sources.keys():
-		if not live.has(uid): powder_sources.erase(uid)
+	for uid in tidal_parcels.keys():
+		if not live.has(uid): tidal_parcels.erase(uid)
 	for event in sim.events:
-		if event.get("type","")!="fragment": continue
+		if event.get("cause","")!="tidal_disruption": continue
 		var id := int(event.event_id)
 		for value in event.get("fragment_uids",[]):
 			var uid := int(value)
 			if not live.has(uid) or id>int(live[uid].get("last_impact_id",0)): continue
-			if id<=int(powder_sources.get(uid,{}).get("id",0)): continue
+			if id<=int(tidal_parcels.get(uid,{}).get("id",0)): continue
 			var speed := float(event.get("impact_speed",0.0))*WORLD_PER_AU
 			var physical: float = live[uid].get("physical_radius",0.0)*WORLD_PER_AU
-			powder_sources[uid] = {"id":id,"t":float(event.time),"crossing":maxf(1e-9,physical/maxf(1e-10,speed))}
-			if event.get("cause","")=="tidal_disruption":
-				# Unresolved mass parcels have zero collision radius. A subtle,
-				# progenitor-scale proxy avoids painting two new planet-sized bodies.
-				powder_sources[uid]["parcel_draw"] = maxf(1e-7,2.0*WORLD_PER_AU*float(event.get("progenitor_radius_au",0.0)))
-	# An asteroid without reliable fragment evidence keeps a visible solid mesh.
-	# Old history truncated from a saved file must not reclassify an added asteroid.
+			tidal_parcels[uid] = {"id":id,"t":float(event.time),"crossing":maxf(1e-9,physical/maxf(1e-10,speed))}
+			# Unresolved tidal parcels have zero collision radius. Their progenitor
+			# sets an optical footprint, not a solid body or a capture threshold.
+			tidal_parcels[uid]["parcel_draw"] = maxf(1e-7,2.0*WORLD_PER_AU*float(event.get("progenitor_radius_au",0.0)))
+	# Legacy impact fragments live on as ordinary small rocks, not recurring
+	# particle effects. A saved body or collision log is never discarded.
 
 func _body_key(b: Dictionary, i: int) -> String:
 	var kind: String = b.get("kind", "star" if sim.mode == "three_body" or i == 0 else "planet")
 	var uid := int(b.get("uid",i))
-	var source: Dictionary = powder_sources.get(uid,{})
-	var appearance := "powder_%d" % int(source.id) if not source.is_empty() else str(int(b.get("last_impact_id",0)) if kind=="asteroid" else 0)
+	var source: Dictionary = tidal_parcels.get(uid,{})
+	var appearance := "tidal_%d" % int(source.id) if not source.is_empty() else str(int(b.get("last_impact_id",0)) if kind=="asteroid" else 0)
 	return "%s:%s:%s:%s" % [uid,kind,appearance,b.name]
 
-func _make_body_powder(body: Dictionary, source: Dictionary) -> MeshInstance3D:
+func _make_tidal_parcel(body: Dictionary, source: Dictionary) -> MeshInstance3D:
 	# Keep the anchor and pick radius for UID/focus compatibility; there are
 	# no hidden solid draw surfaces. Only the solver still represents one mass.
 	var center := MeshInstance3D.new()
 	var radius: float = float(body.radius)*2.0
 	center.set_meta("mesh_radius",radius)
-	center.set_meta("powder_uid",int(body.uid))
-	center.set_meta("powder_event_id",int(source.id))
-	center.set_meta("powder_t",float(source.t))
-	center.set_meta("powder_crossing",float(source.crossing))
+	center.set_meta("tidal_parcel_uid",int(body.uid))
+	center.set_meta("tidal_parcel_event_id",int(source.id))
+	center.set_meta("tidal_parcel_t",float(source.t))
+	center.set_meta("tidal_parcel_crossing",float(source.crossing))
 	var dust := MultiMeshInstance3D.new()
-	dust.name = "BodyPowder"
+	dust.name = "TidalParcel"
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_custom_data = true
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE * 2.0
 	mm.mesh = quad
-	mm.instance_count = BODY_POWDER_POINTS
+	mm.instance_count = TIDAL_PARCEL_POINTS
 	mm.custom_aabb = AABB(-Vector3.ONE * radius * 2.0,Vector3.ONE * radius * 4.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(body.uid)*29983 + int(source.id)*7963 + 941
 	var pose := Basis.from_euler(Vector3(rng.randf_range(-0.6,0.6),rng.randf_range(-0.7,0.7),rng.randf_range(-PI,PI)))
-	for i in BODY_POWDER_POINTS:
+	for i in TIDAL_PARCEL_POINTS:
 		var phi := rng.randf()*TAU
 		var z := rng.randf_range(-1.0,1.0)
 		var flat := sqrt(maxf(0.0,1.0-z*z))
@@ -1037,22 +1073,22 @@ func _make_body_powder(body: Dictionary, source: Dictionary) -> MeshInstance3D:
 	dust.multimesh = mm
 	dust.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var material := ShaderMaterial.new()
-	material.shader = BodyPowderShader
+	material.shader = TidalParcelShader
 	material.set_shader_parameter("authored_radius",radius)
 	material.render_priority = 2
 	dust.material_override = material
 	center.add_child(dust)
 	return center
 
-func _update_powder_appearance() -> void:
-	if powder_sources.is_empty(): return
+func _update_tidal_parcels() -> void:
+	if tidal_parcels.is_empty(): return
 	for center in bodies_visual:
-		if not center.has_meta("powder_uid"): continue
+		if not center.has_meta("tidal_parcel_uid"): continue
 		var dust: MultiMeshInstance3D = center.get_child(0)
-		var point_budget := 76 if quality=="eco" else BODY_POWDER_POINTS
+		var point_budget := 76 if quality=="eco" else TIDAL_PARCEL_POINTS
 		if dust.multimesh.visible_instance_count!=point_budget:
 			dust.multimesh.visible_instance_count=point_budget
-		var t := maxf(0.0,sim.time-float(center.get_meta("powder_t")))/float(center.get_meta("powder_crossing"))
+		var t := maxf(0.0,sim.time-float(center.get_meta("tidal_parcel_t")))/float(center.get_meta("tidal_parcel_crossing"))
 		var direction := Vector3.ZERO
 		if is_instance_valid(celestial.primary_star):
 			direction=(celestial.primary_star.position-center.position).normalized()
@@ -1062,7 +1098,7 @@ func _update_powder_appearance() -> void:
 		dust.material_override.set_shader_parameter("light_direction",direction)
 
 func _sync_body_nodes() -> void:
-	_collect_powder_lineage()
+	_collect_tidal_parcels()
 	var keys: Array = []
 	for i in sim.bodies.size(): keys.append(_body_key(sim.bodies[i], i))
 	if keys == render_keys: return
@@ -1085,12 +1121,12 @@ func _sync_body_nodes() -> void:
 		var node: MeshInstance3D = old_nodes.get(key)
 		if node == null:
 			var kind: String = b.get("kind", "star" if sim.mode == "three_body" or i == 0 else "planet")
-			var source: Dictionary = powder_sources.get(int(b.get("uid",i)),{})
+			var source: Dictionary = tidal_parcels.get(int(b.get("uid",i)),{})
 			if source.is_empty():
 				var remesh_seed := int(b.get("last_impact_id",0)) if int(b.get("impact_generation",0))>0 else 0
 				node = celestial.make_body(b.name,float(b.radius)*2.0,kind=="star",int(b.get("uid",i)),kind,remesh_seed)
 			else:
-				node = _make_body_powder(b,source)
+				node = _make_tidal_parcel(b,source)
 			node.position = Simulation.vector(b.p)*WORLD_PER_AU
 			object_root.add_child(node)
 		bodies_visual.append(node)
@@ -1134,7 +1170,7 @@ func impact_demo_view(center_au: Array, width_au: float, heading: float = 0.0) -
 
 func _reset_impacts() -> void:
 	for child in get_children():
-		if child.get_script() in [StellarContact,FragmentAfterglow,TidalStream]:
+		if child.get_script() in [StellarContact,TidalStream]:
 			child.hide()
 			child.queue_free()
 	for effect in impact_effects:
@@ -1154,136 +1190,72 @@ func _consume_impacts() -> void:
 		if id <= last_impact_id: continue
 		last_impact_id = id
 		if event.get("type", "") not in ["merge", "fragment", "capture"] or not event.has("position"): continue
-		if impact_effects.is_empty(): impact_clock = now
 		_draw_impact(event,now)
 
-# Test-particle optics only. Use an outward conical curtain biased by the projected
-# approach; velocities are sampled once, then remain fixed in the dilute limit.
-func _impact_spray(parent: Node3D, label: String, shader: Shader, count: int, radius: float, axis: Vector3, sweep: Vector3, incidence: float, rng: RandomNumberGenerator, unresolved: bool) -> ShaderMaterial:
-	var node := MultiMeshInstance3D.new()
-	node.name = label
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_custom_data = true
-	var q := QuadMesh.new()
-	q.size = Vector2.ONE * 2.0
-	mm.mesh = q
-	mm.instance_count = count
-	var wing := axis.cross(sweep).normalized()
-	for i in count:
-		var deep := rng.randf() < 0.20
-		var phi := rng.randf() * TAU
-		# Continuous cone with asymmetric brightness, not prescribed separate fireworks.
-		# Oblique impacts preferentially throw more fast material downrange.
-		var half_angle := deg_to_rad(rng.randf_range(10.0,82.0) if deep else rng.randfn(51.0,9.0))
-		var theta := clampf(half_angle - (1.0-incidence)*0.53*cos(phi),0.06,1.49)
-		var ray := axis*cos(theta) + (sweep*cos(phi)+wing*sin(phi))*sin(theta)
-		var energy_bias := 0.82 + (1.0-incidence)*0.65*cos(phi)
-		var v := ray * minf(0.97,energy_bias*(0.13 + 1.03*pow(rng.randf(),1.60)))
-		mm.set_instance_transform(i,Transform3D.IDENTITY)
-		mm.set_instance_custom_data(i,Color(v.x*0.5+0.5,v.y*0.5+0.5,v.z*0.5+0.5,rng.randf()))
-	node.multimesh = mm
-	# Positions are driven in-shader. Document a bounded lifetime/extent and
-	# disable shadows on translucent particles; outside this extent we never draw.
-	mm.custom_aabb = AABB(-Vector3.ONE * radius * 20.0, Vector3.ONE * radius * 40.0)
-	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var material := ShaderMaterial.new()
-	material.shader = shader
-	material.set_shader_parameter("effect_size",radius)
-	material.render_priority = 1 if unresolved else 2
-	node.material_override = material
-	parent.add_child(node)
-	return material
-
 func _draw_impact(event: Dictionary, now: int) -> void:
-	var id := int(event.event_id)
 	var kind: String = event.type
-	if kind=="fragment":
-		if event.get("cause","")=="tidal_disruption":
+	if kind == "fragment":
+		# Tides outside a horizon are not ordinary contact. Historical
+		# collision fragmentation remains readable but never emits dust here.
+		if event.get("cause","") == "tidal_disruption":
 			TidalStream.show_event(self,event,now)
-			return # Never a collision shock or event-horizon capture.
-		FragmentAfterglow.show_event(self,event,now)
-	# Presentation only: no optical layer alters the measured event.
-	if kind=="capture":
+		return
+	if kind == "capture":
 		CaptureInfall.show_event(self,event)
 		return
+	if kind != "merge": return
+	_clear_post_merge_eye(event)
 	if StellarContact.accepts(self,event):
-		_clear_post_merge_star_eye(event)
 		var surface_fx = StellarContact.new()
 		add_child(surface_fx)
 		surface_fx.start(self,event,now)
 		return
-	var center: Vector3 = Simulation.vector(event.get("contact_position",event.position))*WORLD_PER_AU
+	var uid := int(event.get("survivor_uid",-1))
+	var slot := _body_index_by_uid(uid)
+	if slot < 0 or visual_radius(slot) <= 0.0: return
+	# Show only one short contact flash. Project the strike direction to
+	# the surface of the merged body, so a new combined radius cannot bury
+	# the pulse. It has no particles, impulse, delayed hit, or temperature.
 	var normal := Simulation.vector(event.get("contact_normal",[0.0,0.0,0.0])).normalized()
-	var approach := Simulation.vector(event.get("impact_direction",[0.0,0.0,0.0])).normalized()
-	if normal.length_squared()<0.5: normal = -approach if approach.length_squared()>0.5 else Vector3.RIGHT
-	var tangent := (approach-approach.dot(normal)*normal).normalized()
-	if tangent.length_squared()<0.5:
-		tangent = normal.cross(Vector3.UP if absf(normal.y)<0.94 else Vector3.RIGHT).normalized()
-	var incidence := clampf(float(event.get("incidence",1.0)),0.0,1.0)
-	var tilt := 0.66*(1.0-incidence)
-	var axis := (normal+tangent*tilt).normalized()
-	var sweep := (tangent-axis*tangent.dot(axis)).normalized()
-	var total_volume := 0.0
-	var total_mass := 0.0
-	var drift := Vector3.ZERO
-	for part in event.get("fragment_details",[]):
-		total_volume += pow(maxf(0.0,float(part.radius_au)),3.0)
-		var mass := maxf(0.0,float(part.mass_solar))
-		total_mass += mass
-		drift += Simulation.vector(part.velocity_au_yr)*mass
-	if total_mass>0.0: drift *= WORLD_PER_AU/total_mass
-	if total_volume<=0.0:
-		for body in sim.bodies:
-			if body.get("uid",-1)==event.get("survivor_uid",-2):
-				total_volume = pow(maxf(0.0,float(body.get("physical_radius",0.0))),3.0)
-				break
-	var radius := pow(total_volume,1.0/3.0)*WORLD_PER_AU
-	var speed := float(event.get("impact_speed",0.0))*WORLD_PER_AU
-	if radius<=0.0 or speed<=0.0: return
+	if normal.length_squared()<0.5:
+		normal = -Simulation.vector(event.get("impact_direction",[1.0,0.0,0.0])).normalized()
+	if normal.length_squared()<0.5: normal = Vector3.RIGHT
 	var strength := clampf(log(1.0+maxf(0.0,float(event.get("coupled_energy",0.0)))/maxf(1e-30,float(event.get("binding_estimate",0.0))))/log(65.0),0.0,1.0)
-	var crossing := 1.50 * radius / speed
-	var anchor := Node3D.new()
-	add_child(anchor)
-	anchor.position = center
-	var quad := QuadMesh.new()
-	quad.size = Vector2.ONE * radius * 2.4
 	var flash := MeshInstance3D.new()
-	flash.name = "ContactFlash"
+	flash.name = "ContactFlash_%d" % int(event.event_id)
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE
 	flash.mesh = quad
 	flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var flash_mat := ShaderMaterial.new()
-	flash_mat.shader = ImpactShader
-	flash_mat.set_shader_parameter("intensity",lerpf(0.50,1.0,strength) if kind=="fragment" else strength*0.48)
-	flash_mat.render_priority = 3
-	flash.material_override = flash_mat
-	anchor.add_child(flash)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = id*9137 + 53
-	var grains := 0
-	var sparks_mat: ShaderMaterial = null
-	var dust_mat: ShaderMaterial = null
-	if kind=="fragment":
-		grains = roundi(lerpf(850.0,2140.0,strength))
-		var haze := roundi(lerpf(104.0,250.0,strength))
-		if quality=="eco":
-			grains = roundi(grains*0.28)
-			haze = roundi(haze*0.40)
-		sparks_mat = _impact_spray(anchor,"EjectaGrains",EjectaGlintsShader,grains,radius,axis,sweep,incidence,rng,false)
-		dust_mat = _impact_spray(anchor,"DustCloud",ImpactDustShader,haze,radius,axis,sweep,incidence,rng,true)
-	var preview_light := camera.global_basis.z.rotated(Vector3.UP,-0.65) if impact_demo_lighting else Vector3.ZERO
-	impact_effects.append({"node":anchor,"flash":flash_mat,"sparks":sparks_mat,"dust":dust_mat,"age":0.0,
-		"event_id":id,"type":kind,"start_us":now,"center":center,"flash_node":flash,"surface_normal":normal,"axis":axis,"grain_count":grains,
-		"contact_t":float(event.get("time",sim.time)),"drift":drift,"span":radius,"crossing":crossing,"preview_light":preview_light})
+	var ink := ShaderMaterial.new()
+	ink.shader = ImpactShader
+	ink.set_shader_parameter("intensity",lerpf(0.42,0.96,strength))
+	ink.render_priority = 3
+	flash.material_override = ink
+	add_child(flash)
+	var effect := {"node":flash,"flash":ink,"start_us":now,"uid":uid,"normal":normal}
+	impact_effects.append(effect)
+	_place_contact_flash(effect,slot)
 	if impact_effects.size()>8:
 		var expired: Dictionary=impact_effects.pop_front()
-		expired.node.visible=false
+		expired.node.hide()
 		expired.node.queue_free()
+
+func _body_index_by_uid(uid: int) -> int:
+	for i in mini(sim.bodies.size(),bodies_visual.size()):
+		if int(sim.bodies[i].get("uid",-1)) == uid: return i
+	return -1
+
+func _place_contact_flash(effect: Dictionary, slot: int) -> void:
+	var flash: MeshInstance3D = effect.node
+	var radius := visual_radius(slot)
+	flash.position = bodies_visual[slot].position + effect.normal * radius * 1.065
+	(flash.mesh as QuadMesh).size = Vector2.ONE * radius * 1.65
 
 # A genuine merger or physical resize can put the old eye inside a survivor.
 # Keep the same view if outside it. If the camera is inside, restore an
 # ordinary focus distance along the same bearing (never move a body).
-func _clear_post_merge_star_eye(event: Dictionary) -> void:
+func _clear_post_merge_eye(event: Dictionary) -> void:
 	if focus_id < 0 or focus_id >= mini(sim.bodies.size(),bodies_visual.size()): return
 	if int(sim.bodies[focus_id].get("uid",-1)) != int(event.get("survivor_uid",-2)): return
 	var radius := visual_radius(focus_id)
@@ -1295,37 +1267,23 @@ func _clear_post_merge_star_eye(event: Dictionary) -> void:
 	update_camera()
 
 func _update_impacts(now: int) -> void:
-	impact_clock=now
 	for i in range(impact_effects.size()-1,-1,-1):
 		var effect: Dictionary=impact_effects[i]
-		var age := maxf(0.0,sim.time-float(effect.contact_t))
-		effect.age = age
-		# Dimensionless time since contact, in crossing times. Mid-flight pausing
-		# freezes expansion. The fade is optical, not a simulated temperature.
-		var travel := age/float(effect.crossing)
-		var offset: Vector3 = effect.drift*age
-		if travel>=(6.4 if effect.type=="fragment" else 0.72):
-			effect.node.visible=false
+		var progress := maxf(0.0,float(now - int(effect.start_us)) / 820000.0)
+		var slot := _body_index_by_uid(int(effect.uid))
+		if progress >= 1.0 or slot < 0:
+			effect.node.hide()
 			effect.node.queue_free()
 			impact_effects.remove_at(i)
 			continue
-		# Follow bulk drift with the emitter transform itself, so frustum culling
-		# cannot erase a dust sheet just because the whole system moves quickly.
-		effect.node.position = effect.center + offset
-		effect.flash_node.position = -offset
-		effect.flash.set_shader_parameter("travel",travel)
-		var light_direction: Vector3 = effect.preview_light
-		if is_instance_valid(celestial.primary_star):
-			light_direction = (celestial.primary_star.position-(effect.center+offset)).normalized()
-		for material in [effect.sparks,effect.dust]:
-			if material == null: continue
-			material.set_shader_parameter("travel",travel)
-			material.set_shader_parameter("light_direction",light_direction)
+		_place_contact_flash(effect,slot)
+		effect.flash.set_shader_parameter("travel",progress)
 
 func sync_sandbox_visuals() -> void:
 	update_visuals()
 
 func update_visuals() -> void:
+	main_belt.sync(sim)
 	grid_node.position.y = 0.065 if sim.mode == "rigid" else 0.0
 	if sim.mode in ["orbit", "three_body"]:
 		_sync_body_nodes()
@@ -1354,7 +1312,7 @@ func update_visuals() -> void:
 				# Resizing changes the disc, not the observer distance.
 				focus_radius = close_radius(focus_id)
 			_consume_impacts()
-		_update_powder_appearance()
+		_update_tidal_parcels()
 	elif sim.mode == "lorenz":
 		for i in 2:
 			var s: Array = sim.chaos[i]
@@ -1398,7 +1356,7 @@ func ribbon_mesh(lines: Array, colors: Array) -> ArrayMesh:
 	for i in lines.size():
 		# Historic orbital samples are kept for diagnostics/undo, not presented
 		# as glowing physical lines through diffuse powder.
-		if body_history and i<bodies_visual.size() and bodies_visual[i].has_meta("powder_uid"): continue
+		if body_history and i<bodies_visual.size() and bodies_visual[i].has_meta("tidal_parcel_uid"): continue
 		var points: Array = lines[i]
 		if points.size() < 2: continue
 		var offset: int = vertices.size()
@@ -1482,8 +1440,10 @@ func apply_overview_style(amount: float, planet_amount: float, eye: Vector3) -> 
 			# singular transform on it; resolved dust uses its optically
 			# separate parcel footprint above.
 			bodies_visual[i].visible = radius > 0.0
-			var metric_hole: bool = radius > 0.0 and sim.bodies[i].get("kind") == "black_hole" and _metric_uids.has(int(sim.bodies[i].uid))
-			_point_tracer(i,radius <= 0.0 or metric_hole,radius if metric_hole else 0.0)
+			var uid := int(sim.bodies[i].uid)
+			var metric_hole: bool = radius > 0.0 and sim.bodies[i].get("kind") == "black_hole" and _metric_uids.has(uid)
+			var placed := uid == _last_manually_placed_uid
+			_point_tracer(i,radius <= 0.0 or metric_hole or placed,radius if metric_hole or placed else 0.0)
 			if radius > 0.0: bodies_visual[i].scale = Vector3.ONE * (radius / base)
 		_update_moon_lod(ids, earth_amount)
 
@@ -1567,7 +1527,7 @@ func lunar_view_hint() -> String:
 	# Compare angular silhouettes to distinguish a genuine *full* occultation
 	# from a grazing limb. Do not draw through the foreground body.
 	for i in bodies_visual.size():
-		if i == ids.y or bodies_visual[i].has_meta("powder_uid"): continue
+		if i == ids.y or bodies_visual[i].has_meta("tidal_parcel_uid"): continue
 		var front: Vector3 = bodies_visual[i].position - camera.position
 		var d := front.length()
 		var fr := visual_radius(i)
@@ -1604,7 +1564,7 @@ func _update_earth_locator() -> void:
 			var depth := camera.position.distance_to(center)
 			var occluded := false
 			for j in bodies_visual.size():
-				if j == id or bodies_visual[j].has_meta("powder_uid"): continue
+				if j == id or bodies_visual[j].has_meta("tidal_parcel_uid"): continue
 				var offset: Vector3 = bodies_visual[j].position - camera.position
 				var along := offset.dot(ray)
 				var radial := visual_radius(j)
@@ -1639,7 +1599,7 @@ func _update_earth_locator() -> void:
 	if length_to_earth <= 0.0: return
 	var ray := sight / length_to_earth
 	for i in bodies_visual.size():
-		if i == ids.x or i == ids.y or bodies_visual[i].has_meta("powder_uid"): continue
+		if i == ids.x or i == ids.y or bodies_visual[i].has_meta("tidal_parcel_uid"): continue
 		var offset: Vector3 = bodies_visual[i].position - eye
 		var along := offset.dot(ray)
 		if along <= 0.0: continue
@@ -1687,7 +1647,13 @@ func _pair_indices(ids: Vector2i) -> Vector2i:
 		if uid == ids.y: found.y = i
 	return found
 
+func _set_main_belt_survey(active: bool) -> void:
+	main_belt_survey = active
+	main_belt.set_survey_active(active)
+
 func _clear_pair() -> void:
+	main_belt_follow = false
+	_set_main_belt_survey(false)
 	pair_mode = ""
 	pair_uids = Vector2i(-1,-1)
 	for m in pair_marks: m.visible = false
@@ -1706,6 +1672,8 @@ func focus_pair_uids(first_uid: int, second_uid: int, mode: String = "frame") ->
 	pair_uids = ids
 	pair_mode = mode
 	pair_zoom = 1.0
+	pair_aim_roll = 0.0
+	pair_aim_offset = 0.54
 	var axis: Vector3 = bodies_visual[slots.y].position - bodies_visual[slots.x].position
 	var side := axis.cross(Vector3.UP).normalized()
 	if side.length_squared() < 0.5: side = Vector3.RIGHT
@@ -1742,7 +1710,7 @@ func _refresh_pair_view() -> float:
 		var up := Vector3.UP-dir*dir.y
 		if up.length_squared() < 0.01: up = Vector3.RIGHT-dir*dir.x
 		var offset := maxf(maxf(ra * 2.6, rb*1.3-sep),0.0002) * pair_zoom
-		var eye := a + (up.normalized()*0.54-dir*0.84)*offset
+		var eye := a + (up.normalized().rotated(dir,pair_aim_roll)*pair_aim_offset-dir*0.84)*offset
 		target = b
 		var ray := b.direction_to(eye)
 		azimuth = atan2(ray.x,ray.z)
@@ -1758,6 +1726,10 @@ func _refresh_pair_view() -> float:
 	return survey
 
 func update_camera() -> void:
+	if main_belt_follow:
+		var belt_pose: Dictionary = main_belt.view_pose(sim,"close")
+		if belt_pose.is_empty(): main_belt_follow = false
+		else: target = belt_pose.target
 	var pair_survey := _refresh_pair_view() if not pair_mode.is_empty() else 0.0
 	var bearing := azimuth
 	var gallery := 1.0 if overview_composed and sim != null and sim.mode == "orbit" else 0.0
@@ -1837,7 +1809,7 @@ func interrupt_flight() -> void:
 
 func release_view() -> void:
 	if black_hole_psf_rect != null: black_hole_psf_rect.hide()
-	if flight_start_us < 0 and focus_id < 0 and not earth_moon_composed and pair_mode.is_empty(): return
+	if flight_start_us < 0 and focus_id < 0 and not earth_moon_composed and pair_mode.is_empty() and not main_belt_follow and not main_belt_survey: return
 	_clear_pair()
 	flight_start_us = -1
 	startup_flight = false
@@ -1859,17 +1831,29 @@ func solar_pan(delta: Vector2) -> void:
 	target += (-camera.global_basis.x * delta.x + camera.global_basis.y * delta.y) * distance * 0.0015
 	update_camera()
 
+func _has_follow_target() -> bool:
+	return focus_id >= 0 or earth_moon_composed or not pair_mode.is_empty() or main_belt_follow
+
+func _settle_before_follow_gesture() -> void:
+	if flight_start_us < 0: return
+	# Finish the in-progress camera approach without clearing the requested
+	# target. The gesture changes the followed camera, not the view mode.
+	if _has_follow_target(): skip_flight()
+	else: interrupt_flight()
+
 func solar_rotate(delta: Vector2) -> void:
-	if pair_mode == "aim": release_view()
-	interrupt_flight()
+	_settle_before_follow_gesture()
 	var sensitivity := 0.008
-	azimuth -= delta.x * sensitivity
-	elevation = clampf(elevation + delta.y * sensitivity, -1.45, 1.45)
+	if pair_mode == "aim":
+		pair_aim_roll = wrapf(pair_aim_roll-delta.x*sensitivity,-PI,PI)
+		pair_aim_offset = clampf(pair_aim_offset+delta.y*sensitivity,0.22,1.60)
+	else:
+		azimuth -= delta.x * sensitivity
+		elevation = clampf(elevation + delta.y * sensitivity, -1.45, 1.45)
 	update_camera()
 
 func solar_zoom(multiplier: float) -> void:
-	if not pair_mode.is_empty() and flight_start_us >= 0: skip_flight()
-	interrupt_flight()
+	_settle_before_follow_gesture()
 	if not pair_mode.is_empty():
 		pair_zoom = clampf(pair_zoom * multiplier, 0.5 if pair_mode == "aim" else 0.36, 50.0)
 	elif earth_moon_composed:
@@ -1879,18 +1863,68 @@ func solar_zoom(multiplier: float) -> void:
 		distance = clampf(shown_distance * multiplier, focus_radius * 1.12 if focus_id >= 0 else 0.00001, 2.0e6)
 	update_camera()
 
-func handle_solar_navigation(event: InputEvent) -> bool:
+func cancel_solar_edit() -> void:
+	_alt_drag_uid = -1
+	_alt_drag_body_start.clear()
+	if left_gesture == "edit" or left_gesture == "edit_blocked":
+		left_gesture = ""
+		left_moved = false
+
+func _is_solar_dragging() -> bool:
+	return left_gesture == "edit" and left_moved and _alt_drag_uid >= 0
+
+func mark_manual_placement(uid: int) -> void:
+	_last_manually_placed_uid = uid
+	apply_overview_style(shown_overview_amount,shown_planet_amount,camera.position)
+
+func _arm_solar_edit(at: Vector2, can_edit: bool) -> void:
+	cancel_solar_edit()
+	if not sim.paused or not can_edit or sim.mode != "orbit":
+		left_gesture = "edit_blocked"
+		return
+	left_gesture = "edit"
+	pick(at,true)
+	if selected_id < 0: return
+	_alt_drag_uid = int(sim.bodies[selected_id].uid)
+
+func _move_solar_edit(at: Vector2, can_edit: bool) -> void:
+	if _alt_drag_uid < 0 or not sim.paused or not can_edit: return
+	var slot := _body_index_by_uid(_alt_drag_uid)
+	if slot < 0: return
+	if not left_moved:
+		if at.distance_to(left_origin) < ALT_DRAG_MIN_PIXELS: return
+		var center: Vector3 = bodies_visual[slot].global_position
+		_alt_drag_start_depth = -camera.to_local(center).z
+		if _alt_drag_start_depth <= camera.near: return
+		# Pin both cursor rays to the same plane and keep the grab offset.
+		# Updating the focus camera while editing would feed its motion back
+		# into the ray; _process leaves the displayed camera fixed until release.
+		_alt_drag_hit = camera.project_position(left_origin,_alt_drag_start_depth)
+		_alt_drag_body_start = sim.bodies[slot].p.duplicate()
+		left_moved = true
+	var delta := (camera.project_position(at,_alt_drag_start_depth)-_alt_drag_hit)/WORLD_PER_AU
+	if not delta.is_finite(): return
+	var p := _alt_drag_body_start.duplicate()
+	for axis in 3: p[axis] = float(p[axis])+float(delta[axis])
+	if Simulation.distance64(p,sim.bodies[slot].p)>1e-13: moved.emit(slot,p)
+
+func handle_solar_navigation(event: InputEvent, can_edit := true) -> bool:
 	if event is InputEventMagnifyGesture:
+		if left_gesture in ["edit","edit_blocked"]: return true
 		if is_finite(event.factor) and event.factor > 0.0:
 			solar_zoom(1.0 / clampf(event.factor, 0.5, 2.0))
 		return true
 	if event is InputEventPanGesture:
-		solar_pan(-event.delta.limit_length(8.0) * 14.0)
+		if left_gesture in ["edit","edit_blocked"]: return true
+		# A trackpad can deliver stray pan packets around a pinch on either
+		# side of the magnify event. Only explicit pan can leave follow mode.
+		if not _has_follow_target() or event.shift_pressed:
+			solar_pan(-event.delta.limit_length(8.0) * 14.0)
 		return true
 	if event is InputEventMouseButton:
 		match event.button_index:
 			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
-				if event.pressed:
+				if event.pressed and not left_gesture in ["edit","edit_blocked"]:
 					var step := clampf(event.factor, 0.25, 4.0) if event.factor > 0.0 else 1.0
 					solar_zoom(pow(0.88, step if event.button_index == MOUSE_BUTTON_WHEEL_UP else -step))
 				return true
@@ -1898,16 +1932,19 @@ func handle_solar_navigation(event: InputEvent) -> bool:
 				if event.pressed:
 					left_origin = event.position
 					left_moved = false
-					left_gesture = "edit" if event.alt_pressed and sim.paused else ("pan" if event.shift_pressed else "orbit")
-					if left_gesture == "edit": return false
+					if event.alt_pressed:
+						_arm_solar_edit(event.position,can_edit)
+						return true
+					cancel_solar_edit()
+					left_gesture = "pan" if event.shift_pressed else "orbit"
 					if event.double_click and left_gesture == "orbit":
 						pick(event.position)
 						if selected_id >= 0 and focus_body(selected_id): left_moved = true
 				else:
 					var mode := left_gesture
 					left_gesture = ""
-					if mode == "edit":
-						dragging = false
+					if mode in ["edit","edit_blocked"]:
+						cancel_solar_edit()
 						return true
 					if mode == "orbit" and not left_moved:
 						pick(event.position)
@@ -1916,6 +1953,12 @@ func handle_solar_navigation(event: InputEvent) -> bool:
 			MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
 				return true
 	if event is InputEventMouseMotion:
+		if left_gesture in ["edit","edit_blocked"]:
+			if not (event.button_mask & MOUSE_BUTTON_MASK_LEFT):
+				cancel_solar_edit()
+			elif left_gesture == "edit":
+				_move_solar_edit(event.position,can_edit)
+			return true
 		if event.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
 			solar_pan(event.relative)
 			return true
@@ -1930,8 +1973,8 @@ func handle_solar_navigation(event: InputEvent) -> bool:
 			return true
 	return false
 
-func handle_input(event: InputEvent) -> void:
-	if solar_navigation and handle_solar_navigation(event): return
+func handle_input(event: InputEvent, can_edit := true) -> void:
+	if solar_navigation and handle_solar_navigation(event,can_edit): return
 	if event is InputEventMouseButton:
 		if event.pressed: interrupt_flight()
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -1971,7 +2014,7 @@ func handle_input(event: InputEvent) -> void:
 					moved.emit(selected_id, arr(new_p))
 		update_camera()
 
-func pick(screen: Vector2) -> void:
+func pick(screen: Vector2, precise := false) -> void:
 	if not sim.mode in ["orbit", "three_body", "rigid"]:
 		return
 	var items: Array = rigids if sim.mode == "rigid" else bodies_visual
@@ -1982,17 +2025,23 @@ func pick(screen: Vector2) -> void:
 	var hit_id := -1
 	var hit_depth := INF
 	var near_id := -1
-	var near_pixels := 24.0
+	var near_pixels := 8.0 if precise else 24.0
+	var marker_id := -1
+	var marker_pixels := 7.0
+	var marker_depth := INF
 	for i in items.size():
 		if camera.is_position_behind(items[i].position): continue
-		if not items[i].visible:
-			var marker: MeshInstance3D = _point_sprites.get(int(sim.bodies[i].uid)) if sim.mode == "orbit" else null
-			if is_instance_valid(marker) and marker.visible:
-				var px := screen.distance_to(camera.unproject_position(marker.position))
-				if px < minf(5.0,near_pixels):
-					near_id = i
-					near_pixels = px
-			continue
+		var marker: MeshInstance3D = _point_sprites.get(int(sim.bodies[i].uid)) if sim.mode == "orbit" else null
+		if is_instance_valid(marker) and marker.visible:
+			var offset: Vector3 = marker.global_position - origin
+			var z := -camera.to_local(marker.global_position).z
+			var screen_radius := visual_radius(i)*get_viewport().get_visible_rect().size.y/(2.0*tan(deg_to_rad(camera.fov)*0.5)*maxf(camera.near,z))
+			var px := screen.distance_to(camera.unproject_position(marker.global_position))
+			if z > camera.near and screen_radius < 1.5 and px < marker_pixels:
+				marker_id = i
+				marker_pixels = px
+				marker_depth = offset.dot(ray)
+		if not items[i].visible: continue
 		if sim.mode in ["orbit", "three_body"]:
 			var v: Vector3 = items[i].position - origin
 			var along := v.dot(ray)
@@ -2009,5 +2058,8 @@ func pick(screen: Vector2) -> void:
 			near_pixels = d
 	if hit_id < 0 and is_instance_valid(earth_locator) and earth_locator.visible and screen.distance_to(camera.unproject_position(earth_locator.position)) <= 5.0:
 		near_id = _earth_moon_ids().x
+	# A visible unresolved body can be grabbed, but not through a nearer
+	# opaque planet. Marker dimensions are never used as contact radii.
+	if marker_id >= 0 and marker_depth < hit_depth: hit_id = marker_id
 	selected_id = hit_id if hit_id >= 0 else near_id
 	selected.emit(selected_id)

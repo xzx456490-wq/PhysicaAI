@@ -4,6 +4,8 @@
 shader_type spatial;
 render_mode unshaded, cull_disabled, blend_add, depth_draw_never, shadows_disabled, fog_disabled;
 
+#include "res://shaders/schwarzschild_transfer.gdshaderinc"
+
 uniform sampler2D light_lut : filter_linear, repeat_disable;
 uniform float visual_time = 0.0;
 uniform float shadow_radius = 1.0;
@@ -58,7 +60,7 @@ float orbit_radius(float b, float phi) {
 // opaque streams above/below it. Each is intersected on the LUT light ray,
 // not shifted in screen space. This is a thin, stratified emission model,
 // not a solution of a 3-D fluid flow.
-vec4 gas(vec3 dir, vec3 n, float r, float layer, bool indirect, bool direct_foreground, out float depth) {
+vec4 gas(vec3 dir, float lambda_shadow, float r, float layer, bool indirect, bool direct_foreground, out float depth) {
 	float px = clamp(fwidth(r), 0.0001, 0.22);
 	float inner = smoothstep(1.155 - px*0.22, 1.34 + px*0.22, r);
 	float rim = 1.0 - smoothstep(4.45, 7.15, r);
@@ -109,7 +111,7 @@ vec4 gas(vec3 dir, vec3 n, float r, float layer, bool indirect, bool direct_fore
 	float wing = abs(layer);
 	float tau = envelope*mix(1.04,0.405,wing)*(0.49+0.84*masking+0.65*ridge);
 	float alpha = 1.0-exp(-tau);
-	float boost = 1.0/(1.0-0.11*dot(cross(n,dir),vec3(0,0,1))/sqrt(rr));
+	float transfer = disk_bolometric_transfer(r,lambda_shadow);
 	float energy = 2.75*exp(-0.97*delta)+0.37*exp(-0.4*delta);
 	float channel = smoothstep(0.23,0.71,grain*0.63+masking*0.37);
 	float filament = (0.12+1.18*channel+1.80*ridge)*(0.39+0.86*masking);
@@ -125,7 +127,7 @@ vec4 gas(vec3 dir, vec3 n, float r, float layer, bool indirect, bool direct_fore
 	float near_energy = 0.043 + 0.38*trough + 0.19*ridge;
 	emission *= mix(1.0,near_energy,immersion);
 	source *= mix(vec3(1.0),mix(vec3(1.0,0.63,0.41),vec3(1.0,0.93,0.82),trough),immersion);
-	return vec4(source*energy*boost*boost*alpha*emission, alpha);
+	return vec4(source*energy*transfer*alpha*emission, alpha);
 }
 
 // At low incidence the direct image of the *foreground* is best evaluated
@@ -141,6 +143,9 @@ vec4 foreground(vec2 p, vec3 n, out float nearest) {
 	float dist = 1.0/max(ratio,0.002);
 	vec3 eye = vec3(0.0,0.0,dist);
 	vec3 path = vec3(p*apparent,-dist);
+	// Gas advances toward +atan(z,x), i.e. around the NEGATIVE plane normal.
+	// For the straight foreground proxy use L = position × photon direction.
+	float lambda_shadow = dot(-n,cross(eye,-normalize(path)));
 	float approach = dot(n,path);
 	float denom = (approach<0.0 ? -1.0 : 1.0)*max(abs(approach),0.00001);
 	float trans = 1.0;
@@ -156,7 +161,7 @@ vec4 foreground(vec2 p, vec3 n, out float nearest) {
 		float r = max(length(point),0.001);
 		vec3 dir = point/r;
 		float d = 0.0;
-		vec4 surface = gas(dir,n,r,layer,false,true,d);
+		vec4 surface = gas(dir,lambda_shadow,r,layer,false,true,d);
 		float visible = step(0.0005,t)*smoothstep(-0.08,0.08,dir.z);
 		light += surface.rgb*trans*visible;
 		trans *= 1.0 - surface.a*visible;
@@ -180,6 +185,10 @@ vec4 disc(vec2 ray, vec3 n, float b, float face) {
 	float opt_ratio = observer_ratio*mix(0.20,0.94,smoothstep(0.152,0.235,observer_ratio));
 	float ray_tilt = atan(b*apparent*opt_ratio);
 	float impact = b*inversesqrt(1.0+(b*b-1.0)*opt_ratio*opt_ratio);
+	// L/E is conserved along a Schwarzschild ray, so even its bent/secondary
+	// disk crossings use the same axial impact rather than a local straight
+	// line to the camera. Face on, n.xy=0 and this longitudinal term vanishes.
+	float lambda_shadow = impact*dot(-n.xy,vec2(ray.y,-ray.x));
 	float grazing = 1.0-smoothstep(0.13,0.75,abs(n.z));
 	vec3 light = vec3(0.0);
 	float transmission = 1.0;
@@ -193,7 +202,7 @@ vec4 disc(vec2 ray, vec3 n, float b, float face) {
 			float layer = float(k)*sign(slope)*(indirect ? -1.0 : 1.0);
 			vec3 dir = vec3(ray*sin(angle),cos(angle));
 			float r = orbit_radius(impact,clamp(angle+ray_tilt,0.0,TAU));
-			vec4 surf = gas(dir,n,r,layer,indirect,false,near);
+			vec4 surf = gas(dir,lambda_shadow,r,layer,indirect,false,near);
 			float valid = step(0.0003,angle)*step(angle+ray_tilt,TAU);
 			float front = indirect ? 0.0 : smoothstep(-0.08,0.08,dir.z);
 			valid *= 1.0-grazing_fore(n)*front;

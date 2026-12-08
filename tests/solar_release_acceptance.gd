@@ -150,7 +150,7 @@ func first():
 		for i in 900:
 			if app.sim.events.size() >= 2: break
 			app._physics_process(0.0004)
-		ck("simulated impacts emitted primary and subsequent events",app.sim.events.size() >= 2)
+		ck("simulated contacts emitted two successive merges and no fragments",app.sim.events.size()>=2 and app.sim.events.all(func(e):return e.type=="merge" and not e.has("fragment_uids")))
 		if app.sim.events.size() >= 2:
 			chat("/暂停")
 			var live:Dictionary=app.sim.snapshot()

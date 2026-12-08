@@ -5,8 +5,11 @@ Source: https://www.solarsystemscope.com/textures/
 License: Creative Commons Attribution 4.0 International (CC BY 4.0)
 https://creativecommons.org/licenses/by/4.0/
 
-Used textures: Sun, Earth day/night/clouds/normal/specular, Mars,
-Jupiter, Saturn, Saturn rings, stars + Milky Way.
+Used textures: Sun, Mercury, Venus atmosphere, Earth day/night/clouds/normal/
+specular, Mars, Jupiter, Saturn, Saturn rings, Uranus, Neptune, stars + Milky Way.
+The 2K Mercury, Venus atmosphere, Uranus and Neptune JPEGs are unmodified.
+Venus and the giants show illustrative cloud tops, not solid ground or
+time-resolved observations. Only Earth uses its own city, normal and cloud maps.
 Earth normal/specular maps converted from TIF to PNG for import.
 For this release, larger source maps were resized to a maximum
 longest edge of 4096 px with the original aspect ratio retained.
@@ -22,14 +25,14 @@ The full engine license is available in the chat command /许可.
 Universe Sandbox is a visual reference only. No code, UI or assets
 from Universe Sandbox are included or redistributed here.
 
-Moon overview locator thumbnail: NASA's Scientific Visualization Studio,
+Legacy lunar locator texture (not displayed in the current overview): NASA's Scientific Visualization Studio,
 CGI Moon Kit (2019, lroc_color_poles_1k.jpg, originally 1024 × 512;
 locally resampled to 384 × 192), derived from the LRO Camera WAC color
 mosaic with polar albedo filled by NASA before distribution. No height
 or displacement map is used.
 Visualizer: Ernie Wright; scientist: Noah Petro.
 https://svs.gsfc.nasa.gov/4720/
-The badge displays an orthographic illustration with fixed lighting
+The former badge displayed an orthographic illustration with fixed lighting
 derived from that map. It is not a photograph or the simulated lunar phase.
 
 Moon 3D surface: NASA's Scientific Visualization Studio, CGI Moon Kit.
@@ -40,3 +43,5 @@ height JPEG is unchanged.
 https://science.nasa.gov/svs/cgi-moon-kit/
 Relief only affects shading and is slightly accentuated. The surface is
 illustrative, not for measuring topographic elevations.
+NASA media guidance (informational use; no endorsement):
+https://www.nasa.gov/nasa-brand-center/images-and-media/

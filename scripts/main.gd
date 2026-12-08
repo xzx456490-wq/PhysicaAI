@@ -132,18 +132,18 @@ func build_ui() -> void:
 	lab.sim = sim
 	lab.solar_navigation = solar_only
 	viewport3d.add_child(lab)
-	viewport_box.gui_input.connect(func(event):
-		if event is InputEventMouseButton and event.pressed:
-			prompt_box.release_focus()
-		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-			drag_recorded = false
-		lab.handle_input(event))
+	viewport_box.gui_input.connect(_on_viewport_input)
+	viewport_box.resized.connect(lab.cancel_solar_edit)
+	get_window().focus_exited.connect(lab.cancel_solar_edit)
 	lab.selected.connect(func(id): selected_id = id)
 	lab.moved.connect(func(id, p):
 		if ai.busy or awaiting_key: return
+		if replay_source != null: return
 		editing_drag = true
-		run_tool("modify_property", {"id": id, "property": "position", "value": p}, false)
-		editing_drag = false)
+		var changed: Dictionary = run_tool("modify_property", {"id": id, "property": "position", "value": p}, false)
+		editing_drag = false
+		if solar_only and changed.ok and changed.before != changed.after:
+			lab.mark_manual_placement(int(changed.uid)))
 	# 唯一屏幕控件：底部聊天框。消息与图表均作为此框内的回复。
 	var anchor = MarginContainer.new()
 	anchor.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -263,6 +263,22 @@ func build_ui() -> void:
 	chart.theme = theme
 	chart.size = Vector2(720, 150)
 	chart_viewport.add_child(chart)
+
+func _on_viewport_input(event: InputEvent) -> void:
+	var e := event
+	if event is InputEventMouseButton and event.pressed:
+		prompt_box.release_focus()
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		drag_recorded = false
+	if event is InputEventMouseButton or event is InputEventMouseMotion:
+		# gui_input is local to the stretched container. Camera projection
+		# consumes SubViewport coordinates (which can have another resolution).
+		var scale := Vector2(viewport3d.size) / viewport_box.size.max(Vector2.ONE)
+		if not scale.is_equal_approx(Vector2.ONE):
+			e = event.duplicate()
+			e.position *= scale
+			if e is InputEventMouseMotion: e.relative *= scale
+	lab.handle_input(e,not ai.busy and not awaiting_key and replay_source == null)
 
 func api_field(host: Container, caption: String, hint: String, confidential := false) -> LineEdit:
 	var row := HBoxContainer.new()
@@ -477,6 +493,7 @@ func undo_last() -> Dictionary:
 	lab.selected_id = selected_id
 	reset_solar_notices()
 	lab.dragging = false
+	lab.cancel_solar_edit()
 	drag_recorded = false
 	sample_clock = entry.sample_clock
 	chart.metric = entry.chart
@@ -590,7 +607,7 @@ func submit_chat(raw: String) -> void:
 		local_command(text)
 	elif ai.busy:
 		log_message("Physica", "模型仍在处理，可输入 /取消；已执行的工具操作会保留。")
-	elif solar_only and (try_earth_moon_phrase(text) or (not AIClient.read_only_request(text) and try_solar_size_phrase(text))):
+	elif solar_only and (try_earth_moon_phrase(text) or try_main_belt_phrase(text) or (not AIClient.read_only_request(text) and try_solar_size_phrase(text))):
 		pass # Exact local syntax; other natural language goes through validated tools.
 	elif solar_only and (ai.endpoint.is_empty() or ai.model.is_empty()) and not AIClient.read_only_request(text) and try_local_near_body(text):
 		pass
@@ -604,7 +621,7 @@ func local_command(text: String) -> void:
 	var parts: PackedStringArray = text.replace("\t", " ").replace("　", " ").split(" ", false)
 	if parts.is_empty(): return
 	var command: String = parts[0]
-	if replay_source != null and not command in ["/返回现场", "/回看", "/碰撞时间线", "/碰撞详情", "/帮助", "/总览", "/聚焦", "/同框", "/瞄准", "/近轨", "/地月", "/跳过", "/解锁"]:
+	if replay_source != null and not command in ["/返回现场", "/回看", "/碰撞时间线", "/碰撞详情", "/帮助", "/总览", "/聚焦", "/同框", "/瞄准", "/近轨", "/地月", "/小行星带", "/跳过", "/解锁"]:
 		log_message("回看", "历史是只读的；输入 /返回现场 再修改或保存。")
 		return
 	if ai.busy and not command in ["/取消", "/帮助", "/数据", "/天体"]:
@@ -635,7 +652,7 @@ func local_command(text: String) -> void:
 			close_collision_replay()
 		"/帮助":
 			if solar_only:
-				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n明确的修改直接应用，/撤销 恢复上一步；多项操作可用 /批量修改。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看视界、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/撞击演示：直接切换到三天体碰撞现场，/撤销 返回。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
+				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n明确的修改直接应用，/撤销 恢复上一步；多项操作可用 /批量修改。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/小行星带 [斜视|俯视|近景]：程序化主带景观，不是 N 体名单。\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看视界、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/撞击演示：直接切换到三天体合并碰撞现场，/撤销 返回。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键可主动解锁并平移；自由视角可双指平移。滚轮或捏合缩放，保持当前跟随。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
 				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
@@ -709,6 +726,8 @@ func local_command(text: String) -> void:
 					if sim.bodies[i].name == parts[1]: id = i
 				run_tool("focus_object", {"id": id})
 			else: log_message("Physica", "用法：/聚焦 天体名或编号，例如 /聚焦 月球。")
+		"/小行星带":
+			if solar_only: show_main_belt(parts[1] if parts.size() == 2 else ("斜视" if parts.size() == 1 else ""))
 		"/地月":
 			if solar_only and parts.size() == 1:
 				show_earth_moon_view()
@@ -782,6 +801,22 @@ func local_command(text: String) -> void:
 				log_message("Physica", "需要含 name 和 arguments 的JSON对象。")
 		_: log_message("Physica", "未知本地命令。输入 /帮助；已连接模型时，普通自然语言会发送给模型。")
 
+func try_main_belt_phrase(text: String) -> bool:
+	var phrase := text.strip_edges().rstrip("。！! ")
+	if phrase not in ["小行星带","看看小行星带","看小行星带","俯视小行星带","近看小行星带"]: return false
+	show_main_belt("俯视" if phrase == "俯视小行星带" else ("近景" if phrase == "近看小行星带" else "斜视"))
+	return true
+
+func show_main_belt(mode: String) -> void:
+	var modes := {"斜视":"oblique","俯视":"top","近景":"close"}
+	if not modes.has(mode):
+		log_message("主小行星带","用法：/小行星带 [斜视|俯视|近景]")
+		return
+	if not lab.focus_main_belt(modes[mode]):
+		log_message("主小行星带","需要默认太阳质量与引力常数；此观察不会新建或恢复天体。")
+		return
+	log_message("主小行星带","%s。石块是按主带分布抽样的程序化景观，按近似轨道运动；不参与当前 N 体重力或碰撞，也不是实测星历。Esc 收起聊天可看全画面。" % mode)
+
 func show_solar_limb() -> void:
 	log_message("镜头", "太阳临边视角。输入 /总览 可拉远。" if lab.solar_limb() else "当前实验没有可观察的太阳。")
 
@@ -822,7 +857,7 @@ func start_impact_demo(black_hole := false) -> void:
 	if black_hole:
 		log_message(title,"10 太阳质量的黑洞。直落质点从 1 AU 处静止释放（仅测试中心跨越视界，不是完整地球），绕行行星从 1.5 AU 处获得切向速度；此后完全由积分决定。/黑洞状态 查询真实中心距与视界，/撤销 返回原现场。普通有限半径天体还会发生近似潮汐解体，碎流不等于已吞入。")
 		return
-	log_message("撞击演示", "已开始三颗假想天体的演示（%s× 慢动作），不是现实天体或实际天文预测。爆闪、喷流和余光是画面表现；只有数值积分中的碎片撞上下一目标，才会产生继发事件。Esc 收起聊天可完整看画面，/撤销 返回演示前的现场。" % solar_scalar(sim.time_scale))
+	log_message("撞击演示", "已开始三颗假想天体的演示（%s× 慢动作），不是现实天体或实际天文预测。真接触时短闪，两个天体合并成一个，不生成碎片。只有合并体继续实算撞上下一目标，才产生第二次合并。Esc 收起聊天可完整看画面，/撤销 返回演示前的现场。" % solar_scalar(sim.time_scale))
 
 # Read-only measurements, never predicted captures or decorative disc extents.
 func show_black_hole_status(label: String) -> void:
@@ -1023,7 +1058,7 @@ func reset_solar_notices() -> void:
 func solar_impact_line(event: Dictionary) -> String:
 	if event.get("cause")=="tidal_disruption":
 		return "#%d · %s 被 %s 潮汐撕裂，生成两个有质量的碎流团；没有把原体质量直接算作吞入。"%[int(event.event_id),event.removed,event.source_name]
-	var note: String = {"capture": "%s 捕获 %s", "fragment": "%s 与 %s 碰撞并碎裂", "merge": "%s 与 %s 碰撞并合并"}.get(event.type, "%s 与 %s 发生接触")
+	var note: String = {"capture": "%s 捕获 %s", "fragment": "%s 与 %s 碰撞并碎裂（旧记录）", "merge": "%s 与 %s 碰撞并合并"}.get(event.type, "%s 与 %s 发生接触")
 	var parents := PackedStringArray()
 	for id in event.get("parent_event_ids", []): parents.append("#%d" % int(id))
 	var chain := " · 第 %d 级继发：来自 %s 的碎片" % [int(event.get("generation", 1)), "、".join(parents)] if not parents.is_empty() else ""

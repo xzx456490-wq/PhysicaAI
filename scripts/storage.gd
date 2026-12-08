@@ -301,14 +301,14 @@ static func report(sim, directory: String, audit: Array) -> Dictionary:
 		content += "- 总机械能：%.12f\n- 能量比较基线时刻：%.6f\n- 相对基线变化：%.9f\n" % [sim.energy(), sim.baseline_time, statistics.relative_energy_change]
 	else:
 		content += "- Lorenz系统没有机械能定义，图表显示 x(t)；速度字段表示三维状态导数的欧氏范数，不是SI物体速度。\n"
-	content += "\n## 方法与局限\n\n太阳系采用牛顿 N 体引力、极小 Plummer 软化（ε=1e-9 AU）及局部自适应 Velocity Verlet；子步长≤0.002 年，极端近遇超预算暂停。普通天体按物理球面检测接触。低能碰撞用非弹性吸积近似。撞击动能按入射方向估计耦合比例（掠射少、正撞多）；耦合能超过等体积均匀球引力结合能的两倍，才考虑以最多30%超额能量驱动碎片相对运动。碎裂通常是3块；容量受限时可能只有2块，强撞击在有空间时最多6块。若碎片无法在不与第三天体接触的情况下排布，则退回吸积并记录。残片继续参与引力与下一次碰撞，事件记录其父ID和代数。模型守恒质量和线动量，不解材料、冲击波、自旋、气体、热辐射或流体动力学；画面闪光不代表辐射测量。黑洞采用牛顿外场和基于史瓦西半径的中心捕获，不模拟广义相对论。视界外的有限半径对象可在 R×(M黑洞/m)^(1/3) 内发生近似潮汐解体。两个等质量、初速继承的质量团继续参与引力计算；只有质量团随后穿越视界才计作捕获。不解材料强度、部分解体或具体吸积率。合并可导致机械能跳变。夸大显示的球体不会提前触碰。三体独立实验使用 ε=0.0001 的约化单位。\n\n双摆为等长等质量无摩擦点质量模型；Lorenz和双摆采用RK4，子步长≤0.002。双轨迹初值差默认1e-5（Lorenz x / 双摆第一角，角度单位弧度）。混沌长时间轨迹不作为精确预测。\n\n刚体采用Godot 3D求解器，120Hz；包括球和立方体接触/摩擦/弹性。能量含解析惯量的转动项，接触耗散和离散求解误差均可改变能量。SI地面基准y=0。\n\n图表/CSV保留最近1800条样本；采样每0.1仿真时间，参数/对象编辑会清空样本并重设能量基线。导入存档恢复动力学状态，但不承诺重建接触缓存或逐位相同回放。\n\n本报告由软件根据实际状态生成，无大模型编造数值；未运行的验证不能由本报告推断通过。\n\n## 当前统计 JSON\n\n```json\n" + JSON.stringify(statistics, "  ") + "\n```\n\n## 最近工具执行审计\n\n```json\n" + JSON.stringify(audit.slice(maxi(0, audit.size() - 30)), "  ") + "\n```\n"
+	content += "\n## 方法与局限\n\n太阳系采用牛顿 N 体引力、极小 Plummer 软化（ε=1e-9 AU）及局部自适应 Velocity Verlet；子步长≤0.002 年，极端近遇超预算暂停。普通天体按物理球面检测接触。普通实体一旦真接触即完全非弹性合并，不生成碰撞碎片；位置为质心，线动量与质量守恒，采用等体积合并半径。合并体仍参与引力，之后若真实接触其他天体会产生下一次合并。动能及近似耦合量仅作为测量记录，不驱动碎裂。旧存档的碎裂记录和原有天体可读，但不会重播效果。系统不解材料、冲击波、自旋、气体、热辐射或流体动力学；画面闪光不代表辐射测量。黑洞采用牛顿外场和基于史瓦西半径的中心捕获，不模拟广义相对论。视界外的有限半径对象可在 R×(M黑洞/m)^(1/3) 内发生近似潮汐解体。两个等质量、初速继承的质量团继续参与引力计算；只有质量团随后穿越视界才计作捕获。不解材料强度、部分解体或具体吸积率。合并可导致机械能跳变。夸大显示的球体不会提前触碰。三体独立实验使用 ε=0.0001 的约化单位。\n\n双摆为等长等质量无摩擦点质量模型；Lorenz和双摆采用RK4，子步长≤0.002。双轨迹初值差默认1e-5（Lorenz x / 双摆第一角，角度单位弧度）。混沌长时间轨迹不作为精确预测。\n\n刚体采用Godot 3D求解器，120Hz；包括球和立方体接触/摩擦/弹性。能量含解析惯量的转动项，接触耗散和离散求解误差均可改变能量。SI地面基准y=0。\n\n图表/CSV保留最近1800条样本；采样每0.1仿真时间，参数/对象编辑会清空样本并重设能量基线。导入存档恢复动力学状态，但不承诺重建接触缓存或逐位相同回放。\n\n本报告由软件根据实际状态生成，无大模型编造数值；未运行的验证不能由本报告推断通过。\n\n## 当前统计 JSON\n\n```json\n" + JSON.stringify(statistics, "  ") + "\n```\n\n## 最近工具执行审计\n\n```json\n" + JSON.stringify(audit.slice(maxi(0, audit.size() - 30)), "  ") + "\n```\n"
 	if sim.mode == "orbit" and not sim.events.is_empty():
-		var rows := "\n## 最近的碰撞与碎裂\n\n父事件指向参与天体最近一次撞击；列表较旧的父事件可能已滚出保存窗口。\n\n"
+		var rows := "\n## 最近的接触、潮汐与捕获\n\n父事件指向参与天体最近一次撞击；列表较旧的父事件可能已滚出保存窗口。\n\n"
 		rows += "|事件 ID|仿真时刻（年）|结果|父事件 ID|代数|真实残片数|\n|---|---|---|---|---|---|\n"
 		for event in sim.events.slice(maxi(0, sim.events.size() - 16)):
 			var parents := PackedStringArray()
 			for id in event.get("parent_event_ids", []): parents.append(str(int(id)))
-			var label: String = {"merge": "吸积合并", "fragment": "碎裂", "capture": "黑洞捕获"}.get(event.type, "其他")
+			var label: String = {"merge": "吸积合并", "fragment": "碎裂（旧记录）", "capture": "黑洞捕获"}.get(event.type, "其他")
 			if event.get("cause")=="tidal_disruption": label="潮汐解体（非吞并）"
 			if event.has("fragment_suppressed"): label += "（排布受限）"
 			rows += "|%d|%.9f|%s|%s|%s|%d|\n" % [event.event_id, event.time, label, ", ".join(parents) if not parents.is_empty() else "—", str(int(event.generation)) if event.has("generation") else "—", event.get("fragment_uids", []).size()]

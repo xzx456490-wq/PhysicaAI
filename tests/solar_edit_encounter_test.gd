@@ -91,7 +91,7 @@ func run():
 	ruler.refresh(true)
 	app.refresh_encounter_hint()
 	var ev:Dictionary={} if app.sim.events.is_empty() else app.sim.events.back()
-	check(not ev.is_empty() and ev.type in ["merge","fragment"] and "地球" in [ev.survivor,ev.removed] and "水星" in [ev.survivor,ev.removed] and app.sim.bodies.size()!=n,"real solver confirmed same pair",ev.get("type"))
+	check(not ev.is_empty() and ev.type=="merge" and not ev.has("fragment_uids") and "地球" in [ev.survivor,ev.removed] and "水星" in [ev.survivor,ev.removed] and app.sim.bodies.size()!=n,"real solver confirmed same pair",ev.get("type"))
 	check(ruler.status=="confirmed" and app.encounter_hint.visible and "已碰撞" in app.encounter_hint.text,"bottom status confirms only an actual solver event",ruler.caption)
 	await shoot("positive-confirmed")
 	app.local_command("/撤销")

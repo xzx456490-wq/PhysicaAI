@@ -51,7 +51,7 @@ func run() -> void:
 		app._physics_process(0.1 / 120.0)
 		if app.sim.events.size() >= 2 or app.sim.paused: break
 	var events: Array = app.sim.events
-	check("actual app tick yields a physical first breakup and a later second hit", events.size() >= 2 and events[0].type == "fragment" and events[0].fragment_uids.size() >= 2 and events[1].time > events[0].time + 0.1 and not app.sim.paused)
+	check("actual app ticks merge two bodies, then their survivor naturally merges with a third", events.size() >= 2 and events[0].type == "merge" and not events[0].has("fragment_uids") and events[1].type == "merge" and events[1].time > events[0].time and not app.sim.paused)
 	check("second impact carries causal lineage and actually involves downstream body", events.size() >= 2 and events[1].get("parent_event_ids", []).has(events[0].event_id) and events[1].get("generation", 0) >= 1 and "下游行星" in [events[1].survivor, events[1].removed])
 	check("chat shows event IDs, participants, source, and the simulation clock", "#1 ·" in history() and "#2 ·" in history() and "下游行星" in history() and "来自 #1" in history() and "仿真累计" in history())
 	var shown := history().count("仿真事件")
