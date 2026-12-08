@@ -60,8 +60,8 @@ func run() -> void:
 	var real_gap_au := 59000.0/149597870.7
 	var x := m+depth*(span+real_gap_au)
 	check(arrange([x.x,x.y,x.z],mercury.v),"apply actual location and velocity together")
-	var screen_a: Vector2 = lab.camera.unproject_position(m*5.0)
-	var screen_b: Vector2 = lab.camera.unproject_position(x*5.0)
+	var screen_a: Vector2 = lab.camera.unproject_position(lab.bodies_visual[id("水星")].global_position)
+	var screen_b: Vector2 = lab.camera.unproject_position(lab.bodies_visual[id("地球")].global_position)
 	app.submit_chat("/继续")
 	app._physics_process(1e-6)
 	check(screen_a.distance_to(screen_b)<0.5 and app.sim.events.is_empty() and lab.impact_effects.is_empty(),"same screen coordinates and 59000 km behind do not touch or flash",screen_a.distance_to(screen_b))

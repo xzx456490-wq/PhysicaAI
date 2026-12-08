@@ -446,7 +446,7 @@ func capture_undo(action: String) -> Dictionary:
 		native_bodies.append({"transform": body.transform, "sleeping": body.sleeping})
 	return {"action": action, "model": sim.snapshot(), "native_bodies": native_bodies,
 		"softening": sim.softening, "collision_frames": sim.collision_frames.duplicate(), "sample_clock": sample_clock, "paths": packed_paths, "tick": lab.tick,
-		"view": lab.capture_view(), "selected": selected_id, "chart": chart.metric, "embedded": chart_embedded,
+		"view": lab.capture_view(true), "selected": selected_id, "chart": chart.metric, "embedded": chart_embedded,
 		"impact_demo_previous_scale": impact_demo_previous_scale}
 
 func commit_undo(entry: Dictionary) -> void:

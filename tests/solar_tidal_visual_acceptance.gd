@@ -10,6 +10,7 @@ var failures := 0
 var app
 var out := OS.get_environment("PHYSICA_TIDAL_SHOTS")
 var draws := 0
+var anchor_au := float(OS.get_environment("PHYSICA_TIDAL_AT_AU"))
 
 func _initialize(): run.call_deferred()
 
@@ -20,9 +21,9 @@ func ck(ok: bool, desc: String, info = null):
 func fixture(distance: float, tangent: float) -> void:
 	app.create_experiment("orbit")
 	app.sim.bodies.clear()
-	var bh := S.body("潮汐验收黑洞",HOLE,[0.,0.,0.],[0.,0.,0.],0.14)
+	var bh := S.body("潮汐验收黑洞",HOLE,[anchor_au,0.,0.],[0.,0.,0.],0.14)
 	bh.merge({"kind":"black_hole","physical_radius":S.schwarzschild_radius_au(HOLE),"uid":app.sim.allocate_uid()})
-	var p := S.body("水星类天体",M,[distance,0.0,0.0],[0.0,0.0,tangent],0.085)
+	var p := S.body("水星类天体",M,[anchor_au+distance,0.0,0.0],[0.0,0.0,tangent],0.085)
 	p.merge({"kind":"planet","physical_radius":R,"uid":app.sim.allocate_uid()})
 	app.sim.bodies.append(bh)
 	app.sim.bodies.append(p)
@@ -30,6 +31,11 @@ func fixture(distance: float, tangent: float) -> void:
 	app.sim.paused = true
 	app.lab.setup()
 	app.lab.update_visuals()
+	if absf(anchor_au)>=1.0:
+		# The model can be anywhere. Move the actual camera to the fixture
+		# before testing whether an optical event is visible in that frame.
+		app.submit_chat("/聚焦 潮汐验收黑洞")
+		app.lab.distance = 0.034
 	app.lab.skip_flight()
 	app.lab.update_camera()
 
@@ -107,15 +113,24 @@ func run():
 	app.prompt_box.release_focus()
 	var frozen: Dictionary=app.sim.snapshot()
 	if not out.is_empty() and active("TidalDebrisStream_*").size()==1:
-		app.lab.focus_body(0)
-		app.lab.azimuth=0.48
+		# Close inspect the actual stream, not a shot through the enlarged
+		# hole portrait's obscuring, overexposed foreground disc.
+		var fx=active("TidalDebrisStream_*")[0]
+		var a_slot: int = app.lab._body_index_by_uid(int(event.fragment_uids[0]))
+		var b_slot: int = app.lab._body_index_by_uid(int(event.fragment_uids[1]))
+		app.lab.release_view()
+		var a_center: Vector3 = app.lab.bodies_visual[a_slot].position
+		var b_center: Vector3 = app.lab.bodies_visual[b_slot].position
+		app.lab.target = (a_center+b_center)*0.5
+		app.lab.azimuth=0.88
 		app.lab.elevation=0.22
-		app.lab.distance=0.034
-		app.lab.skip_flight()
+		app.lab.distance=0.002
 		app.lab.update_camera()
+		if absf(anchor_au)>=1.0:
+			ck(absf(float(app.lab.render_origin_au[0])-anchor_au)<0.01,
+				"native tide camera is rebased with BOTH actual parcel anchors",app.lab.render_origin_au)
 		app.lab.set_process(false)
 		app.lab.celestial.update(1.5)
-		var fx=active("TidalDebrisStream_*")[0]
 		fx.set_process(false)
 		fx.hide()
 		var a := await do_shot("tidal-01-off")

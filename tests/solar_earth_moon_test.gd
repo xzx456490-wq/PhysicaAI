@@ -1,4 +1,5 @@
 extends SceneTree
+const ReferencePoints = preload("res://tests/solar_reference_points.gd")
 ## Geometry QA uses actual world-space sphere meshes, not the model's nominal radius alone.
 const S = preload("res://scripts/simulation.gd")
 var app
@@ -40,7 +41,7 @@ func normal_geometry(tag: String) -> Dictionary:
 		return first_violation
 	var earth: Node3D = app.lab.bodies_visual[e]
 	var moon: Node3D = app.lab.bodies_visual[m]
-	var dc := maxf(earth.global_position.distance_to(S.vector(app.sim.bodies[e].p)*5.0), moon.global_position.distance_to(S.vector(app.sim.bodies[m].p)*5.0))
+	var dc := maxf(ReferencePoints.world_center_error(app.lab,earth.global_position,app.sim.bodies[e].p), ReferencePoints.world_center_error(app.lab,moon.global_position,app.sim.bodies[m].p))
 	var actual_gap := earth.global_position.distance_to(moon.global_position) - envelope(earth,earth.global_position) - envelope(moon,moon.global_position)
 	var both_drawn := earth.is_visible_in_tree() and moon.is_visible_in_tree()
 	# An unresolved satellite may intentionally have no drawn surface in the

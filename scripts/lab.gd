@@ -39,7 +39,13 @@ var last_impact_id := 0
 var previous_render_time := -1.0
 var render_keys: Array = [] # stable identity for tracking, not current array index
 var rigids: Array = []
-var paths: Array = []
+var paths: Array = [] # Draw cache and existing presentation interface.
+var _solar_paths: Array = [] # PackedFloat64Array of absolute AU triples by body UID.
+var _trail_cache_origin_au: Array = [0.0,0.0,0.0]
+var _trail_mesh_dirty := false
+var _solar_rendered_positions: Dictionary = {} # True positions, for paused teleport detection.
+var render_origin_au: Array = [0.0,0.0,0.0] # Never part of a solver snapshot or on-disk save.
+var _orbit_origin_changed := false
 var pendulum_rods: Array = []
 var azimuth: float = 0.65
 var elevation: float = 0.55
@@ -95,6 +101,8 @@ var pair_aim_offset := 0.54
 var pair_marks: Array[MeshInstance3D] = []
 const EARTH_MOON_DRAW_SCALE := 24.0
 const WORLD_PER_AU := 5.0
+const LOCAL_ORBIT_VIEW_DISTANCE := 0.85
+const LOCAL_ORBIT_PIVOT_RADIUS := 0.035
 const FOLLOW_MAP_DISTANCE_AU := 3.2
 # 2.4% Earth atmosphere inflation plus margin outside the near plane.
 const EARTH_MOON_CAMERA_MARGIN := 1.065
@@ -118,6 +126,109 @@ var art_clock_us := 0
 var black_hole_psf_enabled := true
 var black_hole_psf_rect: ColorRect
 var black_hole_psf_material: ShaderMaterial
+
+# The origin is subtracted as GDScript 64-bit scalars BEFORE packing into
+# the standard build's float32 Vector3. Translation does not change any
+# model position, velocity, physical length, radius, force, or recorded event.
+func orbit_world(position_au: Array) -> Vector3:
+	if sim == null or sim.mode != "orbit": return Simulation.vector(position_au)*WORLD_PER_AU
+	return _orbit_world_in(position_au,render_origin_au)
+
+func _orbit_world_in(p: Array, origin: Array) -> Vector3:
+	return Vector3((float(p[0])-float(origin[0]))*WORLD_PER_AU,
+		(float(p[1])-float(origin[1]))*WORLD_PER_AU,
+		(float(p[2])-float(origin[2]))*WORLD_PER_AU)
+
+func orbit_model(position_world: Vector3) -> Array:
+	return [float(render_origin_au[0])+float(position_world.x)/WORLD_PER_AU,
+		float(render_origin_au[1])+float(position_world.y)/WORLD_PER_AU,
+		float(render_origin_au[2])+float(position_world.z)/WORLD_PER_AU]
+
+func _adopt_orbit_origin(origin_au: Array) -> bool:
+	if sim == null or sim.mode != "orbit" or origin_au == render_origin_au: return false
+	var translation := -orbit_world(origin_au)
+	render_origin_au = origin_au.duplicate()
+	_orbit_origin_changed = true
+	target += translation
+	start_pivot += translation
+	shown_pivot += translation
+	camera.position += translation
+	for i in mini(bodies_visual.size(),sim.bodies.size()):
+		bodies_visual[i].position = orbit_world(sim.bodies[i].p)
+	sun_light.visible = is_instance_valid(celestial.primary_star)
+	if sun_light.visible: sun_light.position = celestial.primary_star.position
+	main_belt.render_origin_au = render_origin_au
+	main_belt.sync(sim)
+	# Hidden ribbons need no O(history) rebuild every time a followed
+	# planet walks out of its local cell. Existing vertices still have
+	# a precise frame: translate that frame until the ribbons are visible.
+	trail_node.position = orbit_world(_trail_cache_origin_au)
+	return true
+
+func _maybe_recenter_orbit() -> bool:
+	if sim == null or sim.mode != "orbit" or left_gesture in ["edit","edit_blocked"]: return false
+	# A survey is normally in barycentric view coordinates. Change back only
+	# after the eye is far away, never while it is still starting a dolly out.
+	if overview_composed and flight_start_us<0 and shown_distance>LOCAL_ORBIT_VIEW_DISTANCE:
+		return _adopt_orbit_origin([0.0,0.0,0.0])
+	var extent := shown_pivot.abs()
+	if shown_distance>LOCAL_ORBIT_VIEW_DISTANCE or extent[extent.max_axis_index()]<=LOCAL_ORBIT_PIVOT_RADIUS: return false
+	# Use the full model target for a newly settled single-body portrait.
+	# During a flight or free pan keep the shown pose; its local small offset
+	# survives all following moves without quantizing the actual world.
+	if flight_start_us<0 and focus_id>=0 and focus_id<sim.bodies.size():
+		return _adopt_orbit_origin(sim.bodies[focus_id].p)
+	return _adopt_orbit_origin(orbit_model(shown_pivot))
+
+func _update_celestial_light() -> void:
+	celestial.update(visual_time)
+	if impact_demo_lighting and celestial.star_nodes.is_empty():
+		# Artistic visibility for the separate starless demo; never a solver body.
+		for item in celestial.planet_materials:
+			item.material.set_shader_parameter("sun_direction",camera.global_basis.z.rotated(Vector3.UP,-0.65))
+
+func _refresh_translated_optics() -> void:
+	var now := Time.get_ticks_usec()
+	_update_celestial_light()
+	_update_tidal_parcels()
+	_update_impacts(now)
+	for child in get_children():
+		if child.get_script() in [StellarContact,TidalStream] and not child.is_queued_for_deletion(): child.present_at(now)
+	for child in get_tree().get_nodes_in_group(&"live_capture_marks"):
+		if child.lab == self and not child.is_queued_for_deletion(): child.set_phase(child.phase)
+
+func _bookmarked_solar_paths() -> Array:
+	var copy := []
+	for history: PackedFloat64Array in _solar_paths: copy.append(history.duplicate())
+	return copy
+
+func _reproject_solar_paths() -> void:
+	if sim.mode != "orbit" or _solar_paths.size()!=paths.size(): return
+	var colors := []
+	for i in paths.size():
+		var line: Array = []
+		var raw: PackedFloat64Array = _solar_paths[i]
+		for j in range(0,raw.size(),3):
+			line.append(orbit_world([raw[j],raw[j+1],raw[j+2]]))
+		paths[i] = line
+		colors.append(trail_color(i))
+	_trail_cache_origin_au = render_origin_au.duplicate()
+	trail_node.position = Vector3.ZERO
+	trail_node.mesh = ribbon_mesh(paths,colors)
+	_trail_mesh_dirty = false
+
+func _refresh_trail_mesh() -> void:
+	if sim.mode == "orbit":
+		if not trail_node.visible:
+			_trail_mesh_dirty = true
+			return
+		if _trail_cache_origin_au != render_origin_au:
+			_reproject_solar_paths()
+			return
+	var colors := []
+	for i in paths.size(): colors.append(trail_color(i))
+	trail_node.mesh = ribbon_mesh(paths,colors)
+	_trail_mesh_dirty = false
 
 func _ready() -> void:
 	add_child(placement_cue)
@@ -253,12 +364,8 @@ func _process(_delta: float) -> void:
 	if art_clock_us == 0: art_clock_us = now
 	visual_time = float(now - art_clock_us) / 1000000.0
 	if sim != null and sim.mode in ["orbit", "three_body"]:
-		celestial.update(visual_time)
+		_update_celestial_light()
 		_update_tidal_parcels()
-		if impact_demo_lighting and celestial.star_nodes.is_empty():
-			# Cinematic preview illumination, not a real star, mass or force.
-			for item in celestial.planet_materials:
-				item.material.set_shader_parameter("sun_direction", camera.global_basis.z.rotated(Vector3.UP, -0.65))
 		if focus_id >= 0 and focus_id < bodies_visual.size():
 			target = bodies_visual[focus_id].position
 		if earth_moon_composed:
@@ -587,19 +694,29 @@ func skip_flight() -> bool:
 
 # Ephemeral undo bookmark, not a simulation save. Store elapsed wall time
 # instead of a raw timestamp so restoring cannot resume an expired flight.
-func capture_view() -> Dictionary:
-	return {"focus_id": focus_id, "radius": focus_radius, "target": target, "focus_physical_anchor": focus_physical_anchor, "focus_map_anchor": focus_map_anchor,
+func capture_view(include_solar_history := false) -> Dictionary:
+	var saved: Dictionary = {"focus_id": focus_id, "radius": focus_radius, "target": target, "focus_physical_anchor": focus_physical_anchor, "focus_map_anchor": focus_map_anchor,
 		"distance": distance, "azimuth": azimuth, "elevation": elevation,
 		"earth": orbital_closeup, "solar": solar_closeup, "overview": overview_composed,
+		"render_origin_au": render_origin_au.duplicate(),
 		"earth_moon": earth_moon_composed, "earth_moon_zoom": earth_moon_zoom,
 		"pair_mode":pair_mode, "pair_uids":pair_uids, "pair_zoom":pair_zoom, "pair_art":pair_art, "pair_aim_roll":pair_aim_roll, "pair_aim_offset":pair_aim_offset, "belt_follow":main_belt_follow, "belt_survey":main_belt_survey, "last_placed_uid":_last_placed_uid,
 		"startup": startup_flight, "elapsed_us": Time.get_ticks_usec() - flight_start_us if flight_start_us >= 0 else -1,
 		"reveal_us": Time.get_ticks_usec() - reveal_start_us if reveal_start_us >= 0 else -1,
 		"start_pivot": start_pivot, "start_angles": start_angles,
 		"start_distance": start_distance, "start_frame": start_frame, "start_overview_amount": start_overview_amount, "start_planet_amount": start_planet_amount}
+	if include_solar_history and sim.mode=="orbit": saved["solar_paths_au"] = _bookmarked_solar_paths()
+	return saved
 
 func restore_view(saved: Dictionary) -> void:
 	if saved.is_empty(): return
+	if sim.mode == "orbit":
+		_adopt_orbit_origin(saved.get("render_origin_au", [0.0,0.0,0.0]))
+		if saved.has("solar_paths_au"):
+			_solar_paths = saved.solar_paths_au
+			# Undo/replay can restore histories from a different origin.
+			# Rebuild from their immutable AU samples, never from old cached xyz.
+			_reproject_solar_paths()
 	focus_id = saved.focus_id if saved.focus_id >= 0 and saved.focus_id < bodies_visual.size() else -1
 	focus_radius = saved.radius
 	focus_physical_anchor = saved.get("focus_physical_anchor",0.0)
@@ -665,7 +782,8 @@ func overview() -> void:
 	orbital_closeup = false
 	solar_closeup = false
 	focus_radius = 0.1
-	target = Vector3.ZERO
+	# With no primary star, the historic survey still centers on model zero.
+	target = orbit_world([0.0,0.0,0.0])
 	distance = 18.0
 	azimuth = 0.43
 	elevation = 0.65
@@ -684,7 +802,7 @@ func overview() -> void:
 			horizontal = maxf(horizontal, Vector2(relative.x, relative.z).length() + radius)
 			height = maxf(height, absf(relative.y) + radius)
 			for position_sample: Vector3 in paths[i]:
-				var v: Vector3 = position_sample - target
+				var v: Vector3 = position_sample + trail_node.position - target
 				horizontal = maxf(horizontal, Vector2(v.x, v.z).length())
 				height = maxf(height, absf(v.y))
 		var view := get_viewport().get_visible_rect().size
@@ -757,6 +875,14 @@ func clear_objects() -> void:
 	rigids.clear()
 	pendulum_rods.clear()
 	paths.clear()
+	_solar_paths.clear()
+	_solar_rendered_positions.clear()
+	render_origin_au = [0.0,0.0,0.0]
+	main_belt.render_origin_au = render_origin_au
+	_trail_cache_origin_au = render_origin_au.duplicate()
+	_trail_mesh_dirty = false
+	trail_node.position = Vector3.ZERO
+	trail_node.visible = true
 	trail_node.mesh = null
 	selected_id = -1
 	focus_id = -1
@@ -766,6 +892,7 @@ func clear_objects() -> void:
 	overview_composed = false
 	earth_moon_composed = false
 	flight_start_us = -1
+	_orbit_origin_changed = false
 
 func setup() -> void:
 	clear_objects()
@@ -822,6 +949,8 @@ func rebuild_visuals() -> void:
 	render_keys.clear()
 	pendulum_rods.clear()
 	paths.clear()
+	_solar_paths.clear()
+	_solar_rendered_positions.clear()
 	celestial.clear()
 	if sim.mode in ["orbit", "three_body"]:
 		_sync_body_nodes()
@@ -1072,17 +1201,21 @@ func _sync_body_nodes() -> void:
 	if keys == render_keys: return
 	var old_nodes := {}
 	var old_paths := {}
+	var old_solar_paths := {}
 	var follow: String = render_keys[focus_id] if focus_id >= 0 and focus_id < render_keys.size() else ""
 	var selected_key: String = render_keys[selected_id] if selected_id >= 0 and selected_id < render_keys.size() else ""
 	for i in render_keys.size():
 		old_nodes[render_keys[i]] = bodies_visual[i]
-		old_paths[render_keys[i].get_slice(":",0)] = paths[i]
+		var uid_key: String = render_keys[i].get_slice(":",0)
+		old_paths[uid_key] = paths[i]
+		if i < _solar_paths.size(): old_solar_paths[uid_key] = _solar_paths[i]
 		if not keys.has(render_keys[i]):
 			celestial.forget_body(bodies_visual[i])
 			object_root.remove_child(bodies_visual[i])
 			bodies_visual[i].queue_free()
 	bodies_visual = []
 	paths = []
+	_solar_paths = []
 	for i in sim.bodies.size():
 		var b: Dictionary = sim.bodies[i]
 		var key: String = keys[i]
@@ -1095,10 +1228,12 @@ func _sync_body_nodes() -> void:
 				node = celestial.make_body(b.name,float(b.radius)*2.0,kind=="star",int(b.get("uid",i)),kind,remesh_seed)
 			else:
 				node = _make_tidal_parcel(b,source)
-			node.position = Simulation.vector(b.p)*WORLD_PER_AU
+			node.position = orbit_world(b.p)
 			object_root.add_child(node)
 		bodies_visual.append(node)
-		paths.append(old_paths.get(key.get_slice(":",0), []))
+		var uid_key: String = key.get_slice(":",0)
+		paths.append(old_paths.get(uid_key, []))
+		if sim.mode == "orbit": _solar_paths.append(old_solar_paths.get(uid_key,PackedFloat64Array()))
 	focus_id = keys.find(follow)
 	selected_id = keys.find(selected_key)
 	# A surviving UID may change its material class (a planet becoming a shard).
@@ -1113,9 +1248,7 @@ func _sync_body_nodes() -> void:
 		flight_start_us = -1
 		startup_flight = false
 	render_keys = keys
-	var colors: Array = []
-	for i in paths.size(): colors.append(trail_color(i))
-	trail_node.mesh = ribbon_mesh(paths, colors)
+	_refresh_trail_mesh()
 
 func impact_demo_view(center_au: Array, width_au: float, heading: float = 0.0) -> bool:
 	if sim == null or sim.mode != "orbit" or center_au.size() != 3 or not is_finite(width_au) or width_au <= 0.0: return false
@@ -1126,7 +1259,8 @@ func impact_demo_view(center_au: Array, width_au: float, heading: float = 0.0) -
 	solar_closeup = false
 	overview_composed = false
 	earth_moon_composed = false
-	target = Simulation.vector(center_au) * WORLD_PER_AU
+	_adopt_orbit_origin(center_au)
+	target = orbit_world(center_au)
 	var aspect := get_viewport().get_visible_rect().size.aspect()
 	distance = maxf(0.0003, width_au * WORLD_PER_AU * 0.76 / (2.0 * tan(deg_to_rad(camera.fov*0.5)) * clampf(aspect,0.4,2.4)))
 	azimuth = heading
@@ -1256,22 +1390,28 @@ func update_visuals() -> void:
 	if sim.mode in ["orbit", "three_body"]:
 		_sync_body_nodes()
 		_prune_point_sprites()
-		edit_encounter.refresh()
 		var remove_teleport := false
+		var rendered_now := {}
 		for i in mini(bodies_visual.size(), sim.bodies.size()):
-			var new_position := Simulation.vector(sim.bodies[i].p) * 5.0
-			if sim.time == previous_render_time and not paths[i].is_empty() and bodies_visual[i].position != new_position:
-				# An edit teleported this body without elapsed physical time.
-				# Do not join its old trail to the new initial conditions.
+			var b: Dictionary = sim.bodies[i]
+			var new_position := orbit_world(b.p)
+			var changed: bool = bodies_visual[i].position != new_position
+			if sim.mode == "orbit":
+				var uid := int(b.uid)
+				changed = _solar_rendered_positions.has(uid) and _solar_rendered_positions[uid] != b.p
+				rendered_now[uid] = b.p.duplicate()
+			if sim.time == previous_render_time and not paths[i].is_empty() and changed:
+				# A true model edit teleported this body, not a render-origin
+				# change. Never connect its old trail to the edited state.
 				paths[i].clear()
+				if i<_solar_paths.size(): _solar_paths[i]=PackedFloat64Array()
 				remove_teleport = true
 			bodies_visual[i].position = new_position
+		_solar_rendered_positions = rendered_now
 		previous_render_time = sim.time
-		if remove_teleport:
-			var colors: Array = []
-			for i in paths.size(): colors.append(trail_color(i))
-			trail_node.mesh = ribbon_mesh(paths, colors)
+		if remove_teleport: _refresh_trail_mesh()
 		if sim.mode == "orbit":
+			edit_encounter.refresh()
 			sun_light.visible = is_instance_valid(celestial.primary_star)
 			if sun_light.visible: sun_light.position = celestial.primary_star.position
 			apply_overview_style(shown_overview_amount, shown_planet_amount, camera.position)
@@ -1300,15 +1440,23 @@ func record_trails() -> void:
 		return
 	for i in paths.size():
 		var p: Vector3 = bodies_visual[i * 2 + 1].position if sim.mode == "double_pendulum" else bodies_visual[i].position
+		if i<_solar_paths.size():
+			var model_p: Array = sim.bodies[i].p
+			if _trail_cache_origin_au != render_origin_au: p = _orbit_world_in(model_p,_trail_cache_origin_au)
+			var raw: PackedFloat64Array = _solar_paths[i]
+			raw.append(float(model_p[0]))
+			raw.append(float(model_p[1]))
+			raw.append(float(model_p[2]))
+			if raw.size() > 7200:
+				raw.remove_at(0)
+				raw.remove_at(0)
+				raw.remove_at(0)
+			_solar_paths[i] = raw
 		paths[i].append(p)
 		if paths[i].size() > 2400:
 			paths[i].pop_front()
 	tick += 1
-	if tick % 3 == 0:
-		var colors: Array = []
-		for i in paths.size():
-			colors.append(trail_color(i))
-		trail_node.mesh = ribbon_mesh(paths, colors)
+	if tick % 3 == 0: _refresh_trail_mesh()
 
 func trail_color(i: int) -> Color:
 	if sim.mode == "orbit": return ORBIT_COLORS[i % ORBIT_COLORS.size()]
@@ -1756,6 +1904,17 @@ func update_camera() -> void:
 		if elapsed >= seconds:
 			flight_start_us = -1
 			startup_flight = false
+	var translated := _maybe_recenter_orbit()
+	if translated and flight_start_us<0:
+		# Rebuild the exact local pivot, not the quantized large Vector3 that
+		# was used to approximate this placement in the survey.
+		if focus_id>=0 and focus_id<bodies_visual.size(): target = bodies_visual[focus_id].position
+		elif earth_moon_composed: _refresh_earth_moon_framing()
+		elif not pair_mode.is_empty():
+			_refresh_pair_view()
+			shown_angles = Vector2(azimuth,elevation)
+		shown_pivot = target
+		shown_distance = distance
 	var a := shown_angles.x
 	var e := shown_angles.y
 	var ray := Vector3(sin(a) * cos(e), sin(e), cos(a) * cos(e))
@@ -1786,13 +1945,20 @@ func update_camera() -> void:
 	camera.rotate_object_local(Vector3.UP, shown_frame.x)
 	camera.rotate_object_local(Vector3.RIGHT, shown_frame.y)
 	camera.rotate_object_local(Vector3.BACK, shown_frame.z)
+	if _orbit_origin_changed:
+		_orbit_origin_changed = false
+		_refresh_translated_optics()
 	_update_black_hole_psf()
 	_update_earth_locator()
 	placement_cue.refresh(self)
 	# Close celestial views are photographic, not path overlays. The real
 	# history keeps sampling; it is fully visible in the overview.
 	var focused_celestial: bool = (focus_id >= 0 or earth_moon_composed or not pair_mode.is_empty()) and sim != null and sim.mode in ["orbit", "three_body"]
-	trail_material.set_shader_parameter("view_opacity", gallery if focused_celestial else (0.08 if impact_demo_lighting else 1.0))
+	var trail_opacity := gallery if focused_celestial else (0.08 if impact_demo_lighting else 1.0)
+	trail_material.set_shader_parameter("view_opacity", trail_opacity)
+	trail_node.visible = trail_opacity>0.0
+	if sim != null and sim.mode=="orbit" and trail_node.visible and (_trail_mesh_dirty or _trail_cache_origin_au != render_origin_au):
+		_refresh_trail_mesh()
 
 func interrupt_flight() -> void:
 	if flight_start_us >= 0: release_view()
@@ -1887,6 +2053,12 @@ func _arm_solar_edit(at: Vector2, can_edit: bool) -> void:
 	if selected_id < 0: return
 	_alt_drag_uid = int(sim.bodies[selected_id].uid)
 
+# Intersect the fixed view-depth plane in camera-local space; subtract
+# the two short local offsets, not two potentially huge world points.
+func _edit_ray_offset(at: Vector2, depth: float) -> Vector3:
+	var ray := camera.project_local_ray_normal(at)
+	return ray * (depth/maxf(1e-12,-ray.z))
+
 func _move_solar_edit(at: Vector2, can_edit: bool) -> void:
 	if _alt_drag_uid < 0 or not sim.paused or not can_edit: return
 	var slot := _body_index_by_uid(_alt_drag_uid)
@@ -1899,10 +2071,10 @@ func _move_solar_edit(at: Vector2, can_edit: bool) -> void:
 		# Pin both cursor rays to the same plane and keep the grab offset.
 		# Updating the focus camera while editing would feed its motion back
 		# into the ray; _process leaves the displayed camera fixed until release.
-		_alt_drag_hit = camera.project_position(left_origin,_alt_drag_start_depth)
+		_alt_drag_hit = _edit_ray_offset(left_origin,_alt_drag_start_depth)
 		_alt_drag_body_start = sim.bodies[slot].p.duplicate()
 		left_moved = true
-	var delta := (camera.project_position(at,_alt_drag_start_depth)-_alt_drag_hit)/WORLD_PER_AU
+	var delta := camera.global_basis*(_edit_ray_offset(at,_alt_drag_start_depth)-_alt_drag_hit)/WORLD_PER_AU
 	if not delta.is_finite(): return
 	var p := _alt_drag_body_start.duplicate()
 	for axis in 3: p[axis] = float(p[axis])+float(delta[axis])
@@ -2011,7 +2183,7 @@ func handle_input(event: InputEvent, can_edit := true) -> void:
 					var new_p: Vector3 = hit / (1.0 if sim.mode == "rigid" else 5.0)
 					if sim.mode == "rigid":
 						new_p.y = maxf(rigids[selected_id].get_meta("radius"), new_p.y)
-					moved.emit(selected_id, arr(new_p))
+					moved.emit(selected_id, orbit_model(hit) if sim.mode=="orbit" else arr(new_p))
 		update_camera()
 
 func pick(screen: Vector2, precise := false) -> void:

@@ -1,4 +1,5 @@
 extends SceneTree
+const ReferencePoints = preload("res://tests/solar_reference_points.gd")
 ## Run with --path . --script tests/solar_focus_zoom_scale_test.gd.
 ## Native evidence: set PHYSICA_FOLLOW_SCALE_SHOTS to an existing directory.
 ## Events enter the root Window; this does not test macOS device recognition.
@@ -202,7 +203,7 @@ func run() -> void:
 	await shot("moon-real-surface")
 	var centers_unchanged := true
 	for name: String in slots:
-		centers_unchanged = centers_unchanged and node_for(name).position.is_equal_approx(Sim.vector(app.sim.bodies[slots[name]].p)*lab.WORLD_PER_AU)
+		centers_unchanged = centers_unchanged and ReferencePoints.world_center_error(lab,node_for(name).global_position,app.sim.bodies[slots[name]].p)<1e-5
 	check("view-only actions preserve positions, solver snapshot and undo",centers_unchanged and
 		app.sim.snapshot()==frozen and app.undo_stack.size()==undo_count)
 

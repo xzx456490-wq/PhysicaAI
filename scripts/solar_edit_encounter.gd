@@ -72,7 +72,7 @@ func _discs(bodies: Array) -> Dictionary:
 	var c: Camera3D = lab.camera
 	var bounds := c.get_viewport().get_visible_rect()
 	for i in mini(bodies.size(),lab.bodies_visual.size()):
-		var center := S.vector(bodies[i].p) * float(lab.WORLD_PER_AU)
+		var center: Vector3 = lab.orbit_world(bodies[i].p)
 		if c.is_position_behind(center): continue
 		var xy := c.unproject_position(center)
 		var radius: float = lab.visual_radius(i)

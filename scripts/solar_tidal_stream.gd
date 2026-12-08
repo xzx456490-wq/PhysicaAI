@@ -1,7 +1,6 @@
 extends Node3D
 ## Short optical sample layer between two actual tidal mass parcels.
 ## It owns no particles with mass, no luminosity model and no trajectory.
-const S = preload("res://scripts/simulation.gd")
 const LAYER = preload("res://shaders/solar_tidal_stream.gdshader")
 const DURATION_US := 2700000
 const MAX_LIVE := 5
@@ -77,10 +76,10 @@ func present_at(now: int) -> void:
 	for body: Dictionary in lab.sim.bodies:
 		var uid:=int(body.get("uid",-1))
 		if uid==uids.x:
-			a=S.vector(body.p)*lab.WORLD_PER_AU
+			a=lab.orbit_world(body.p)
 			hits+=1
 		elif uid==uids.y:
-			b=S.vector(body.p)*lab.WORLD_PER_AU
+			b=lab.orbit_world(body.p)
 			hits+=1
 	# If either parcel has actually crossed the horizon or merged, the old
 	# two-anchor filament must not continue to imply both still exist.

@@ -11,6 +11,8 @@ const SEED := 14593703
 var _samples: Array[Dictionary] = []
 var _material: ShaderMaterial
 var _last_time: float = -INF
+var render_origin_au: Array = [0.0,0.0,0.0]
+var _sun_origin_delta: Array = [0.0,0.0,0.0] # World units, still scalar doubles.
 var survey_active := false
 var _sun_index := 0
 var _absent_instance := -1
@@ -42,7 +44,8 @@ func sync(sim) -> void:
 	if not visible: return
 	if _samples.is_empty(): _build()
 	var pos: Array = sun.p
-	position = Vector3(pos[0], pos[1], pos[2]) * WORLD_PER_AU
+	for k in 3: _sun_origin_delta[k] = (float(pos[k])-float(render_origin_au[k]))*WORLD_PER_AU
+	position = Vector3(_sun_origin_delta[0],_sun_origin_delta[1],_sun_origin_delta[2])
 	if _last_time != float(sim.time):
 		_last_time = float(sim.time)
 		# One update per changed clock; all Kepler propagation happens on GPU.
@@ -70,7 +73,12 @@ func sample_world(index: int, years: float) -> Vector3:
 	var eccentric := mean_a
 	for iteration in 3:
 		eccentric -= (eccentric - e*sin(eccentric) - mean_a)/(1.0-e*cos(eccentric))
-	return position + (s.plane as Basis) * (Vector3(cos(eccentric)-e, 0, sqrt(1.0-e*e)*sin(eccentric)) * a * WORLD_PER_AU)
+	var x := a*WORLD_PER_AU*(cos(eccentric)-e)
+	var z := a*WORLD_PER_AU*sqrt(1.0-e*e)*sin(eccentric)
+	var plane: Basis = s.plane
+	return Vector3(float(_sun_origin_delta[0])+x*float(plane.x.x)+z*float(plane.z.x),
+		float(_sun_origin_delta[1])+x*float(plane.x.y)+z*float(plane.z.y),
+		float(_sun_origin_delta[2])+x*float(plane.x.z)+z*float(plane.z.z))
 
 func view_pose(sim, mode: String = "oblique") -> Dictionary:
 	sync(sim)

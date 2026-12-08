@@ -1,4 +1,5 @@
 extends SceneTree
+const ReferencePoints = preload("res://tests/solar_reference_points.gd")
 ## Run with Godot --path . --headless -s tests/solar_view_scale_test.gd.
 ## For native screenshots, omit --headless and set PHYSICA_SCALE_SHOTS to an existing absolute directory.
 const Solver = preload("res://scripts/simulation.gd")
@@ -42,7 +43,7 @@ func sample() -> Dictionary:
 		var p := c.unproject_position(n.global_position)
 		row[label] = {"r":surface(n), "proj_diameter":2.0*projected_radius(n,surface(n)), "cx":p.x, "cy":p.y,
 			"front":not c.is_position_behind(n.global_position), "visible":n.is_visible_in_tree(),
-			"drift":n.global_position.distance_to(Solver.vector(app.sim.bodies[ids[label]].p)*5.0)}
+			"drift":ReferencePoints.world_center_error(app.lab,n.global_position,app.sim.bodies[ids[label]].p)}
 	return row
 
 func pair_clearance() -> Dictionary:
@@ -96,7 +97,7 @@ func inspect_flight(cmd: String) -> Dictionary:
 		if pair.both_visible: min_visible_gap=minf(min_visible_gap,pair.clear_world)
 		for label in ["地球","月球"]:
 			var n := body(label)
-			max_drift=maxf(max_drift,n.global_position.distance_to(Solver.vector(app.sim.bodies[ids[label]].p)*5.0))
+			max_drift=maxf(max_drift,ReferencePoints.world_center_error(app.lab,n.global_position,app.sim.bodies[ids[label]].p))
 	app.lab.skip_flight()
 	return {"min_visible_gap":min_visible_gap,"max_drift":max_drift,"samples":61}
 
