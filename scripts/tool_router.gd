@@ -48,6 +48,8 @@ func execute(tool_name: String, a = {}) -> Dictionary:
 	var result: Dictionary = dispatch(tool_name, a, tx)
 	if result.get("ok", false) and tx.has("before"):
 		app.commit_undo(tx.before)
+	if app is Node and app.solar_only and result.get("ok",false) and app.get("chat_scene")!=null:
+		app.chat_scene.successful(app,tool_name,result)
 	# Rejected argument strings are unrestricted user/model text. Don't retain them
 	# in the audit (which can later be written into a report).
 	audit.append({"tool": tool_name, "arguments": a.duplicate(true) if result.get("ok", false) else {}, "ok": result.get("ok", false), "simulation_time": app.sim.time})

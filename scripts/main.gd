@@ -62,6 +62,7 @@ var editing_drag := false
 var drag_recorded := false
 var saved_endpoint: String = ""
 var saved_model: String = ""
+var chat_scene = preload("res://scripts/chat_scene_context.gd").new()
 var solar_size_phrase := RegEx.new()
 var last_solar_event_id: int = 0
 var last_solar_step_issue: String = ""
@@ -135,7 +136,9 @@ func build_ui() -> void:
 	viewport_box.gui_input.connect(_on_viewport_input)
 	viewport_box.resized.connect(lab.cancel_solar_edit)
 	get_window().focus_exited.connect(lab.cancel_solar_edit)
-	lab.selected.connect(func(id): selected_id = id)
+	lab.selected.connect(func(id):
+		selected_id = id
+		if solar_only and id>=0 and id<sim.bodies.size(): chat_scene.changed_view(sim.bodies[id].uid))
 	lab.moved.connect(func(id, p):
 		if ai.busy or awaiting_key: return
 		if replay_source != null: return
@@ -411,6 +414,7 @@ func create_experiment(which: String) -> void:
 		sim.time_scale = impact_demo_previous_scale
 		Engine.time_scale = impact_demo_previous_scale
 		impact_demo_previous_scale = -1.0
+	chat_scene.clear()
 	sim.reset(which)
 	lab.setup()
 	lab.capture_rigids()
@@ -463,6 +467,7 @@ func undo_last() -> Dictionary:
 	if undo_stack.is_empty(): return Router.fail("本次运行没有可撤销的实验操作。")
 	var entry: Dictionary = undo_stack.back()
 	retire_live_chart()
+	chat_scene.clear()
 	sim.restore(entry.model)
 	sim.collision_frames.assign(entry.get("collision_frames", []))
 	sim.softening = entry.softening
@@ -603,6 +608,12 @@ func submit_chat(raw: String) -> void:
 	if text.strip_edges().rstrip("。！! ") in ["确认","就这样","确认放置","确认方案","应用方案","取消方案","按这个放","重新试放","回到放置前重试"]:
 		log_message("Physica", "没有待确认的操作；现场未改变。")
 		return
+	if solar_only and not ai.busy:
+		chat_scene.tick()
+		if text.begins_with("/"):
+			chat_scene.pending={}
+		elif chat_scene.try_followup(self,text):return
+		else:chat_scene.observe(self,text)
 	if text.begins_with("/"):
 		local_command(text)
 	elif ai.busy:
@@ -830,6 +841,7 @@ func start_impact_demo(black_hole := false) -> void:
 	var before := capture_undo("start_black_hole_demo" if black_hole else "start_impact_demo")
 	var prior_scale: float = impact_demo_previous_scale if impact_demo_previous_scale > 0.0 else sim.time_scale
 	retire_live_chart()
+	chat_scene.clear()
 	sim.restore(model)
 	# Only the historical impact fixture uses its separate clock. The black-hole
 	# comparison uses normal solar playback; undo restores the previous clock.
@@ -895,6 +907,7 @@ func show_black_hole_status(label: String) -> void:
 
 func show_earth_moon_view() -> void:
 	if lab.earth_moon_view():
+		chat_scene.observe(self,"地球和月球的位置")
 		log_message("镜头", "已切换到地月同屏，跟随两者取景，不改变仿真。/聚焦 月球 可切换为单独观察。")
 	else:
 		log_message("镜头", "当前场景没有可同屏观察的地球和月球。")
@@ -1346,6 +1359,7 @@ func open_collision_replay(id: int, side: String) -> void:
 		retire_live_chart()
 	# Inspect a detached exact event snapshot; never advance or rewrite it.
 	sim = Simulation.new()
+	chat_scene.clear()
 	sim.restore(frame.state)
 	sim.softening = frame.softening
 	sim.paused = true
