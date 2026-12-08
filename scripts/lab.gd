@@ -102,8 +102,6 @@ var black_hole_psf_enabled := true
 var black_hole_psf_rect: ColorRect
 var black_hole_psf_material: ShaderMaterial
 
-var moon_locator := preload("res://scripts/solar_moon_locator.gd").new()
-
 func _ready() -> void:
 	var env = WorldEnvironment.new()
 	var settings = Environment.new()
@@ -176,7 +174,6 @@ func _ready() -> void:
 	add_child(grid_node)
 	make_grid()
 	_build_black_hole_psf()
-	add_child(moon_locator)
 	update_camera()
 
 # This canvas is INSIDE the 3-D subviewport; the outer desktop viewport
@@ -314,16 +311,6 @@ func _earth_moon_scale(ids: Vector2i) -> float:
 func _uses_earth_moon_radius(id: int, ids: Vector2i) -> bool:
 	return (id == ids.x or id == ids.y) and float(sim.bodies[id].get("physical_radius", 0.0)) > 0.0
 
-# The forecast uses a physical surface for its target, not the enlarged
-# photo-mode disk. For Earth/Moon keep both members at the same scale.
-func placement_physical_disc(id: int, ids: Vector2i) -> bool:
-	if id < 0 or id >= sim.bodies.size() or float(sim.bodies[id].get("physical_radius", 0.0)) <= 0.0: return false
-	var preview := get_node_or_null("DraftRelativeTrajectory")
-	if preview == null: return false
-	var uid := int(preview.get("target_uid"))
-	if int(sim.bodies[id].uid) == uid: return true
-	return (id == ids.x or id == ids.y) and ((ids.x >= 0 and int(sim.bodies[ids.x].uid) == uid) or (ids.y >= 0 and int(sim.bodies[ids.y].uid) == uid))
-
 # Display-size policy only. Spend a fraction of each pair's *unused surface
 # gap* on artistic magnification. The sum of both allowances stays below 1.
 # A real contact exhausts that budget: the solid discs then draw at true size.
@@ -354,7 +341,6 @@ func _disc_radius_at(id: int, ids: Vector2i, pair_scale: float, gallery: float, 
 	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
 	var parcel_draw := float(powder_sources.get(int(b.get("uid",-1)),{}).get("parcel_draw",0.0))
 	if parcel_draw>0.0: return parcel_draw
-	if placement_physical_disc(id, ids): return physical
 	var wanted := float(b.radius) * 2.0
 	if _uses_earth_moon_radius(id, ids):
 		wanted = physical * lerpf(pair_scale, OVERVIEW_PLANET_MAG, earth_amount)
@@ -1405,7 +1391,7 @@ func _update_moon_lod(ids: Vector2i, earth_amount: float) -> void:
 	if ids.y < 0 or ids.y >= bodies_visual.size(): return
 	var moon: MeshInstance3D = bodies_visual[ids.y]
 	var opacity := 1.0
-	if earth_amount > 0.0 and ids.x >= 0 and ids.x < bodies_visual.size() and not placement_physical_disc(ids.y, ids):
+	if earth_amount > 0.0 and ids.x >= 0 and ids.x < bodies_visual.size():
 		var earth: MeshInstance3D = bodies_visual[ids.x]
 		# Use actual scaled meshes even if last frame's Moon was hidden.
 		var envelopes := float(earth.get_meta("mesh_radius")) * earth.scale.x * 1.032 + float(moon.get_meta("mesh_radius")) * moon.scale.x
@@ -1816,7 +1802,6 @@ func handle_solar_navigation(event: InputEvent) -> bool:
 						dragging = false
 						return true
 					if mode == "orbit" and not left_moved:
-						if moon_locator.activate(event.position): return true
 						pick(event.position)
 						if selected_id < 0: release_view()
 				return true

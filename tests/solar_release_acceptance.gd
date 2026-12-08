@@ -64,27 +64,31 @@ func first():
 	app.settings_save.pressed.emit()
 	ck("inline settings persist loopback host without sending request",not app.ai.busy and app.ai.rounds==0 and app.ai.api_key.is_empty() and app.settings_form==null)
 	var undo_before:int=app.undo_stack.size()
-	chat("把太阳缩成原体积的十分之一，先别执行，让我看看一年后地球会怎样。" if not baseline else "读取目前实验的天体数据。")
+	chat("在地球旁边沿 X 轴正向 0.03 AU 放一颗十倍太阳质量的黑洞，名称叫验收黑洞，初速度与地球相同。" if not baseline else "读取目前实验的天体数据。")
 	var deadline:=Time.get_ticks_msec()+75000
 	while app.ai.busy and Time.get_ticks_msec()<deadline: await process_frame
-	ck("localhost tool loop finished two rounds; one forbidden write when previewing",not app.ai.busy and app.ai.call_count==(1 if baseline else 2) and app.ai.rounds==2)
-	ck("HTTP tool completion does not write the scene",app.sim.snapshot()==before and undo_before==app.undo_stack.size())
-	if not baseline:
-		var draft=app.get("sandbox_draft")
-		ck("model proposal visible in the app and awaits human",draft is Dictionary and not draft.is_empty())
-		if draft is Dictionary and not draft.is_empty():
-			await capture_native("comparison")
-			chat("/确认方案")
-			ck("human confirmation applies the edit at unchanged live epoch",absf(app.sim.bodies[0].m-0.1)<1e-9 and absf(app.sim.time-float(before.time))<1e-9 and app.undo_stack.size()==undo_before+1)
-			chat("/撤销")
-			ck("one undo restores the whole pre-proposal physical snapshot",app.sim.snapshot()==before)
+	ck("localhost read then write returned actual receipts",not app.ai.busy and app.ai.call_count==(1 if baseline else 2) and app.ai.rounds==(2 if baseline else 3))
+	if baseline:
+		ck("read-only request left scene unchanged",app.sim.snapshot()==before and undo_before==app.undo_stack.size())
+	else:
+		var earth_id:int=app.Router.lookup_name(app.sim.bodies,"地球")
+		var bh_id:int=app.Router.lookup_name(app.sim.bodies,"验收黑洞")
+		ck("typed natural-language request adds exactly one live black hole without confirmation",bh_id>=0 and app.sim.bodies.size()==11 and app.undo_stack.size()==undo_before+1)
+		if bh_id>=0 and earth_id>=0:
+			var earth:Dictionary=app.sim.bodies[earth_id]
+			var hole:Dictionary=app.sim.bodies[bh_id]
+			ck("mass, offset and velocity match requested live Earth state",hole.kind=="black_hole" and absf(hole.m-10.0)<1e-9 and app.sim.distance64(hole.p,[earth.p[0]+0.03,earth.p[1],earth.p[2]])<1e-8 and app.sim.distance64(hole.v,earth.v)<1e-8)
+		ck("direct edit preserves original clock and pause policy",app.sim.paused and absf(app.sim.time-float(before.time))<1e-9)
+		await capture_native("live-edit")
+		chat("/撤销")
+		ck("single undo restores entire live state",app.sim.snapshot()==before)
 	chat("/添加 恒星 验收星")
 	chat("/保存 releaseSmoke")
 	ck("saved a distinct eleven-body scene",app.sim.bodies.size()==11 and FileAccess.file_exists(out.path_join("experiments/releaseSmoke.json")))
 	chat("/移除 验收星")
 	ck("live state differs from saved state",app.sim.bodies.size()==10)
 	if not baseline:
-		chat("/撞击演示 确认")
+		chat("/撞击演示")
 		app.set_physics_process(false)
 		app.sim.paused=false
 		for i in 900:
@@ -99,7 +103,7 @@ func first():
 			await capture_native("impact-detail")
 			chat("/回看 %d 前"%event_id)
 			ck("history enters paused snapshot, no invented rewind",app.get("replay_source")!=null and app.sim.paused and app.sim.time < float(live.time))
-			chat("/返回现场")
+			app._on_chat_action("/返回现场")
 			ck("leaving history restores exact live scene",app.get("replay_source")==null and app.sim.snapshot()==live)
 	chat("/总览");chat("/跳过");app.transcript.hide()
 

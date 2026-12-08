@@ -2,7 +2,6 @@
 from __future__ import annotations
 import argparse
 import json
-import math
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -42,30 +41,30 @@ def main():
                 defs = {t["function"]["name"] for t in payload["tools"]}
                 msgs = payload["messages"]
                 tools = [json.loads(m["content"]) for m in msgs if m["role"] == "tool"]
-                proposal = not args.baseline
                 assert "get_scene_state" in defs
-                if proposal:
-                    assert "propose_sandbox_edit" in defs and not any(k.startswith("confirm_") for k in defs)
-                function = "propose_sandbox_edit" if proposal else "get_scene_state"
+                live = not args.baseline
+                if live:
+                    assert {"spawn_object", "apply_scene_edits"} <= defs
+                    assert not defs.intersection({"propose_placement", "propose_sandbox_edit", "preview_orbits"})
+                def call(tool, arguments):
+                    return {"role":"assistant", "content":None, "tool_calls":[{
+                        "id":f"release-{len(tools)}", "type":"function",
+                        "function":{"name":tool,"arguments":json.dumps(arguments,ensure_ascii=False)}}]}
                 if not tools:
-                    a = {"edits": [{"tool": "modify_property","arguments": {"name":"太阳","property":"volume_factor","value":0.1}}], "target_name":"地球","reference_name":"太阳","duration_days":365.25} if proposal else {}
-                    answer = {"role":"assistant","content":None,"tool_calls":[{"id":"release-1","type":"function","function":{"name":function,"arguments":json.dumps(a,ensure_ascii=False)}}]}
-                    if proposal:
-                        # Adversarial bad plan: try to change the real Sun before proposing.
-                        # Both calls are in ONE assistant batch; no prior draft can guard the first.
-                        answer["tool_calls"].insert(0, {"id":"forbidden-first","type":"function","function":{"name":"modify_property","arguments":json.dumps(a["edits"][0]["arguments"],ensure_ascii=False)}})
+                    answer = call("get_scene_state", {})
+                elif live and len(tools)==1:
+                    assert tools[0]["ok"]
+                    earth = next(b for b in tools[0]["state"]["bodies"] if b["name"]=="地球")
+                    assert len(earth["p"]) == len(earth["v"]) == 3
+                    answer = call("spawn_object", {"kind":"black_hole","name":"验收黑洞",
+                                  "mass":10,"relative_to":"地球","position":[0.03,0,0],"velocity":[0,0,0]})
                 else:
-                    assert tools[-1]["ok"], "tool did not return a successful outcome"
-                    assert len(tools) == (2 if proposal else 1)
-                    if proposal:
-                        assert not tools[0]["ok"], "preview-only intent allowed an immediate mutation"
-                    if proposal:
-                        r = tools[-1]
-                        assert r["complete"] and r["before"]["sample_count"] > 4 and r["after"]["sample_count"] > 4
-                        assert all(math.isclose(r[k]["elapsed_days"],365.25,rel_tol=1e-6) for k in ["before","after"])
-                        assert r["after"]["end_distance_au"] > r["before"]["end_distance_au"] and r["end_divergence_au"] > 0.01
-                    answer = {"role":"assistant","content":"本机验收夹具：已读取工具结果。"}
-                requests.append((function,len(tools)))
+                    assert len(tools) == (2 if live else 1) and all(t["ok"] for t in tools)
+                    if live:
+                        assert tools[-1]["object"]["name"]=="验收黑洞"
+                    answer = {"role":"assistant","content":"本地夹具：已收到现场工具结果。"}
+                names = {c["id"]:c["function"]["name"] for m in msgs if m["role"]=="assistant" for c in m.get("tool_calls",[])}
+                requests.append([names[m["tool_call_id"]] for m in msgs if m["role"]=="tool"])
                 body = json.dumps({"choices":[{"message":answer}]},ensure_ascii=False).encode()
                 code=200
             except Exception as exc:
@@ -92,8 +91,10 @@ def main():
                     raise RuntimeError(f"{phase} failed: rc={res.returncode}; fixture errors={errors}")
         finally:
             server.shutdown()
-    fn="get_scene_state" if args.baseline else "propose_sandbox_edit"
-    if errors or requests != [(fn,0),(fn,1 if args.baseline else 2)]:
+    rounds = [[],["get_scene_state"]]
+    if not args.baseline:
+        rounds.append(["get_scene_state","spawn_object"])
+    if errors or requests != rounds:
         raise RuntimeError(f"unexpected localhost flow {requests} / {errors}")
     (out/"http.json").write_text(json.dumps({"loopback_only":True,"rounds":requests,"no_authorization":True},indent=2),encoding="utf-8")
     print("PASS two clean processes, local HTTP tool output roundtrip verified; no hosted model called.")

@@ -27,14 +27,9 @@ static func parse_json(value: String):
 func execute(tool_name: String, a = {}) -> Dictionary:
 	if not a is Dictionary:
 		return fail("参数必须是 JSON 对象")
-	# Model and direct tools share this gate; only the app's explicit human
-	# confirmation path can install a pending clone or change replay views.
-	if tool_name in ["spawn_object","remove_object","modify_property","create_experiment","configure_system","set_paused","set_time_scale","generate_report"]:
+	# Replay is an actual, immutable past frame. Never edit or persist it.
+	if tool_name in ["apply_scene_edits","spawn_object","remove_object","modify_property","create_experiment","configure_system","set_gravity","set_paused","set_time_scale","generate_report"]:
 		if app.get("replay_source") != null: return fail("历史回看是只读的。")
-		var draft = app.get("sandbox_draft")
-		if draft is Dictionary and not draft.is_empty(): return fail("现场有待确认修改方案，不能直接修改。")
-	if app.solar_only and app.get("placement_draft") != null and not app.placement_draft.is_empty() and tool_name in ["spawn_object","remove_object","modify_property","create_experiment","configure_system","set_paused","set_time_scale"]:
-		return fail("现场有待确认草案。先由用户确认放置或取消，不能直接修改。")
 	var schemas: Array = definitions(app.solar_only)
 	var schema: Dictionary = {}
 	for item in schemas:
@@ -75,6 +70,7 @@ const PREVIEW_SUBSTEPS := 2500
 const PREVIEW_MIN_DAYS := 0.001
 const PREVIEW_MAX_DAYS := 365.25
 const DAYS_PER_YEAR := 365.25
+const BATCH_EDIT_NAMES := ["modify_property","spawn_object","remove_object","configure_system"]
 const MIN_MASS_SOLAR := 1e-16
 const MAX_MASS_SOLAR := 1e8
 const KINDS := ["star", "planet", "moon", "black_hole"]
@@ -128,6 +124,18 @@ func solar_spawn(a: Dictionary, tx: Dictionary) -> Dictionary:
 	var kind = a.get("kind", "planet")
 	if not kind is String or kind not in KINDS or a.get("shape", "sphere") != "sphere": return fail("类型仅支持 star/planet/moon/black_hole，显示形状须为球体")
 	if not vector_ok(a.position, 1e5) or not vector_ok(a.velocity, 1e4): return fail("位置须为三分量 AU（各≤1e5），速度须为三分量 AU/年（各≤1e4），均须为有限数")
+	# Resolve an anchor at execution time (a running planet may have moved
+	# several simulated days while the user was waiting for a model reply).
+	if a.has("relative_to"):
+		var anchor_id := solar_index(sim.bodies, {"name":a.relative_to})
+		if anchor_id < 0: return fail("相对放置的参照天体不存在或名称不唯一。")
+		var anchor: Dictionary = sim.bodies[anchor_id]
+		a = a.duplicate(true)
+		for k in 3:
+			a.position[k] = float(a.position[k]) + float(anchor.p[k])
+			a.velocity[k] = float(a.velocity[k]) + float(anchor.v[k])
+		if not vector_ok(a.position,1e5) or not vector_ok(a.velocity,1e4):
+			return fail("相对偏移换算为现场位置或速度后超出数值范围。")
 	var mass = a.get("mass", DEFAULT_MASS[kind])
 	if not number(mass, MIN_MASS_SOLAR, MAX_MASS_SOLAR): return fail("质量须在 1e-16–1e8 太阳质量")
 	for b in sim.bodies:
@@ -232,6 +240,54 @@ func solar_remove(a: Dictionary, tx: Dictionary) -> Dictionary:
 	sim.rebaseline()
 	app.refresh_celestial_after_edit()
 	return {"ok": true, "uid": removed.uid, "name": removed.name, "removed": removed, "remaining": sim.bodies.size(), "undoable": true}
+
+# A synchronous transaction, not a forecast: validate dependent operations on
+# the same starting state, never stepping the clock or creating presentation.
+class ValidationScene extends RefCounted:
+	var sim
+	var solar_only := true
+	var replay_source = null
+	func drag_checkpoint_already_taken() -> bool: return true
+	func refresh_celestial_after_edit() -> void: pass
+	func commit_undo(_entry) -> void: pass
+
+func apply_scene_edits(a: Dictionary, tx: Dictionary) -> Dictionary:
+	var edits = a.get("edits")
+	if not edits is Array or edits.is_empty() or edits.size() > 8:
+		return fail("一次批量修改需要 1–8 项操作。")
+	var live = app.sim
+	var original: Dictionary = live.snapshot()
+	var stage_scene := ValidationScene.new()
+	stage_scene.sim = Simulation.new()
+	stage_scene.sim.restore(original)
+	stage_scene.sim.softening = live.softening
+	var validator = get_script().new(stage_scene)
+	var operations: Array = []
+	var moving: Array = []
+	for n in edits.size():
+		var item = edits[n]
+		if not item is Dictionary or item.size() != 2 or not item.get("tool") in BATCH_EDIT_NAMES or not item.get("arguments") is Dictionary:
+			return fail("第 %d 项不是支持的天体编辑；整组未执行。" % (n+1))
+		var checked: Dictionary = validator.execute(item.tool,item.arguments)
+		if not checked.ok: return fail("第 %d 项无效：%s；整组未执行。" % [n+1,checked.error])
+		operations.append(checked)
+		if item.tool == "modify_property" and checked.property == "position" and checked.before != checked.after:
+			moving.append(checked.uid)
+	var edited: Dictionary = stage_scene.sim.snapshot()
+	if edited != original:
+		stage(tx, "apply_scene_edits")
+		# Match the regular edit path, leaving the running engine, sampled
+		# collision history and softening untouched. Nothing advanced in staging.
+		var kept_history: Array = live.collision_frames.duplicate()
+		var kept_softening: float = live.softening
+		live.restore(edited)
+		live.softening = kept_softening
+		live.collision_frames.assign(kept_history)
+		if app is Node and app.get("lab") != null:
+			for uid in moving:
+				if solar_index(live.bodies,{"uid":uid}) >= 0: app.lab.edit_encounter.watch(uid)
+		app.refresh_celestial_after_edit()
+	return {"ok":true,"edits_count":edits.size(),"operations":operations,"model_time":live.time,"changed":edited != original}
 
 # Pair work is one full n·(n−1)/2 charge per orbital substep or post-contact
 # rescan, measured by Simulation before each pass, not a count of individual
@@ -352,16 +408,12 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 				sim.set(a.property, float(a.value))
 				sim.rebaseline()
 			return {"ok": true, "property": a.property, "value": a.value}
-		"propose_sandbox_edit":
-			return app.propose_sandbox_edit(a)
+		"apply_scene_edits":
+			return apply_scene_edits(a,tx)
 		"focus_pair":
 			return app.focus_solar_pair(a)
 		"get_collision_timeline":
 			return app.collision_timeline(a)
-		"propose_placement":
-			return app.propose_placement(a)
-		"preview_orbits":
-			return solar_preview(a)
 		"list_objects":
 			var objects: Array = []
 			for i in sim.bodies.size(): objects.append(detail(sim.bodies[i], i))
@@ -638,7 +690,7 @@ static func definitions(solar_only: bool = true) -> Array:
 	var selectors := {"id": {"type": "integer"}, "uid": {"type": "integer"}, "name": {"type": "string"}}
 	var descriptions := {
 		"create_experiment": "恢复太阳、八大行星和月球预设，会替换当前场景。",
-		"spawn_object": "创建会参与相互引力的命名星体。position=AU，velocity=AU/年，mass=太阳质量；物理半径radius_km，radius仅为夸张显示尺寸。黑洞质量决定物理半径。省略质量及半径使用所选类型的预设值。",
+		"spawn_object": "创建会参与相互引力的命名星体。position=AU，velocity=AU/年，mass=太阳质量。用户说“在某天体附近”请提供 relative_to（精确名称），坐标和速度作为相对它在执行瞬间的偏移；不指定参照时均为绝对值。物理半径radius_km，radius仅为夸张显示尺寸。黑洞质量决定物理半径。省略质量及半径使用所选类型的预设值。",
 		"modify_property": "指定name、稳定uid或列表当前id三者之一。mass为太阳质量，position为AU，velocity为AU/年，radius_km为千米，physical_radius为AU，volume_km3为绝对体积，volume_factor为体积倍率。尺寸变化默认保持密度；明确要求质量不变才指定constant_mass。黑洞半径仅由质量决定。",
 		"focus_object": "指定name、稳定uid或当前id三选一，镜头聚焦并跟随该天体，不改变轨道。",
 		"configure_system": "设置仿真牛顿引力常量 g_constant。",
@@ -657,26 +709,17 @@ static func definitions(solar_only: bool = true) -> Array:
 			fn.parameters.required = ["property", "value"]
 		if fn.name == "spawn_object":
 			fn.parameters.properties.shape.enum = ["sphere"]
-			fn.parameters.properties.merge({"kind": {"type": "string", "enum": KINDS}, "name": {"type": "string"}, "radius_km": {"type": "number"}})
+			fn.parameters.properties.merge({"relative_to":{"type":"string","description":"当下参照天体名；position 与 velocity 均为相对此天体的偏移"}, "kind": {"type": "string", "enum": KINDS}, "name": {"type": "string"}, "radius_km": {"type": "number"}})
 			fn.parameters.required = ["position", "velocity"]
 		if fn.name == "focus_object":
 			fn.parameters.properties = selectors.duplicate(true)
 			fn.parameters.required = []
 		if fn.name == "configure_system": fn.parameters.properties.property.enum = ["g_constant"]
 		solar_tools.append(item)
-	solar_tools.append(definition("propose_placement","试放一个月球质量和半径的候选天体；只计算并显示物理副本，不提交。target_name / target_uid 选一，或使用用户已选目标；mode 为撞向/擦过/绕行。确认必须由用户在底栏单独输入。",{"target_name":{"type":"string"},"target_uid":{"type":"integer"},"mode":{"type":"string","enum":["impact","flyby","orbit"]},"name":{"type":"string"},"duration_days":{"type":"number","minimum":0.01,"maximum":30}},["mode"]))
-	var edit_item := {"type":"object","properties":{"tool":{"type":"string","enum":["modify_property","spawn_object","remove_object","configure_system"]},"arguments":{"type":"object"}},"required":["tool","arguments"],"additionalProperties":false}
-	solar_tools.append(definition("propose_sandbox_edit",
-		"一次提出 1–8 步原子编辑，然后用两个副本实算修改前后轨道；不会修改现场。edits 按顺序执行，每步 tool 和 arguments 等同现场工具。同一请求内把用户列出的全部编辑放进同一个提案。明确使用目标/参考天体的精确名称；比较应给 duration_days，1年=365.25天。最终确认只能由用户在底栏输入，任何模型不能代替。",
-		{"edits":{"type":"array","minItems":1,"maxItems":8,"items":edit_item},"target_name":{"type":"string"},"reference_name":{"type":"string"},"duration_days":{"type":"number","minimum":0.001,"maximum":365.25}},["edits"]))
+	var edit_item := {"type":"object","properties":{"tool":{"type":"string","enum":BATCH_EDIT_NAMES},"arguments":{"type":"object"}},"required":["tool","arguments"],"additionalProperties":false}
+	solar_tools.append(definition("apply_scene_edits","将 1–8 个天体编辑直接作为一组应用到当前现场，支持一次撤销；任何一步无效则全部不改。每一步 tool、arguments 与对应单项工具相同。", {"edits":{"type":"array","minItems":1,"maxItems":8,"items":edit_item}},["edits"]))
 	solar_tools.append(definition("focus_pair","让两颗当前天体同框或跟随第一颗并瞄准第二颗。只变镜头。first/second 填精确名称，或从天体清单得到的编号（字符串）。",{"first":{"type":"string"},"second":{"type":"string"},"mode":{"type":"string","enum":["frame","aim"]}},["first","second"]))
 	solar_tools.append(definition("get_collision_timeline","读取实际碰撞、因果链和测量值。event_id 指定单一事件；省略返回最近事件。不能通过模型跳进历史快照。",{"event_id":{"type":"integer","minimum":0}},[]))
-	var preview_args := selectors.duplicate(true)
-	preview_args.merge({"duration_days": {
-		"type": "number", "minimum": PREVIEW_MIN_DAYS, "maximum": PREVIEW_MAX_DAYS,
-		"description": "从当前时刻起向前预演的天数（不是当前场景 t）；例如 30 表示未来 30 天。1 年 = 365.25 天，单次最大 365.25 天。若用户要求更久，请说明限制，不能擅自用较短时长替代。"},
-		"reference_name": {"type": "string"}})
-	solar_tools.append(definition("preview_orbits", "从当前场景副本向前预演 0.001–365.25 天，不改变现场。场景 t 的单位是年，与本工具的 duration_days（天）不同。指定目标name/uid/id及可选的不同参考天体reference_name；按calculated_days报告实际时长。若用户请求超过一年，直接说明限制，不要自动缩短或重复调用。", preview_args, ["duration_days"]))
 	solar_tools.append(definition("list_objects", "列出所有实际天体，包括稳定uid、当前id、名称、物理质量、体积、半径和速度；不会改变场景。", {}, []))
 	solar_tools.append(definition("remove_object", "删除指定的仿真天体（可撤销）；name、uid、id三选一，不涉及磁盘文件。", selectors, []))
 	return solar_tools

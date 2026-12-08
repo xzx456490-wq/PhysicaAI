@@ -6,20 +6,9 @@ const Router = preload("res://scripts/tool_router.gd")
 const Storage = preload("res://scripts/storage.gd")
 const AIClient = preload("res://scripts/ai_client.gd")
 const Chart = preload("res://scripts/chart.gd")
-const PlacementPreview = preload("res://scripts/placement_preview.gd")
-const PlacementVisual = preload("res://scripts/placement_visual.gd")
-const SandboxTransaction = preload("res://scripts/sandbox_transaction.gd")
-const SandboxComparisonVisual = preload("res://scripts/sandbox_comparison_visual.gd")
 const Timeline = preload("res://scripts/solar_collision_timeline.gd")
-var sandbox_draft: Dictionary = {}
-var sandbox_view: Dictionary = {}
 var replay_source = null
 var replay_presentation: Dictionary = {}
-var placement_draft: Dictionary = {}
-var placement_stamp: Array = []
-var placement_view: Dictionary = {}
-var last_placement_undo: Dictionary = {}
-var last_placement_args: Dictionary = {}
 const TITLES = {"orbit": "行星轨道", "three_body": "八字三体", "rigid": "刚体碰撞", "lorenz": "洛伦兹吸引子", "double_pendulum": "双摆"}
 # Solar integrator: years; Godot physics delta: playback-scaled seconds.
 const SOLAR_DAYS_PER_SECOND := 3.0
@@ -65,7 +54,7 @@ var last_status: String = ""
 var chart_embedded: bool = false
 # Private to this running experiment session: never serialised or sent to the model.
 const UNDO_LIMIT := 8
-const UNDO_LABELS := {"apply_sandbox_proposal": "批量修改方案", "create_experiment": "创建或重置实验", "load_experiment": "载入实验", "start_impact_demo": "撞击演示", "start_black_hole_demo":"黑洞演示", "spawn_object": "添加物体", "remove_object": "移除天体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
+const UNDO_LABELS := {"apply_scene_edits": "批量修改", "create_experiment": "创建或重置实验", "load_experiment": "载入实验", "start_impact_demo": "撞击演示", "start_black_hole_demo":"黑洞演示", "spawn_object": "添加物体", "remove_object": "移除天体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
 var undo_stack: Array[Dictionary] = []
 var editing_drag := false
 var drag_recorded := false
@@ -110,7 +99,7 @@ func _ready() -> void:
 
 func default_placeholder() -> String:
 	if awaiting_key: return "输入密钥后回车 · 仅保存在内存 · Esc 取消"
-	return "试试：在地球旁边试放一颗月球大小的天体…" if solar_only else "向 Physica 描述你的实验…   /帮助"
+	return "试试：在地球旁边放一个黑洞…" if solar_only else "向 Physica 描述你的实验…   /帮助"
 
 func build_ui() -> void:
 	var font = SystemFont.new()
@@ -441,7 +430,7 @@ func commit_undo(entry: Dictionary) -> void:
 	if editing_drag: drag_recorded = true
 
 func undo_last() -> Dictionary:
-	if replay_source != null or not sandbox_draft.is_empty(): return Router.fail("先返回现场或取消当前方案，再撤销。")
+	if replay_source != null: return Router.fail("先返回现场，再撤销。")
 	if ai.busy or awaiting_key: return Router.fail("请先结束模型请求或密钥输入，再撤销实验操作。")
 	if undo_stack.is_empty(): return Router.fail("本次运行没有可撤销的实验操作。")
 	var entry: Dictionary = undo_stack.back()
@@ -493,9 +482,8 @@ func run_tool(n: String, args: Dictionary, announce: bool = true) -> Dictionary:
 	return result
 
 func show_result(n: String, result: Dictionary) -> void:
-	var labels = {"create_experiment": "创建实验", "set_paused": "仿真状态", "set_time_scale": "时间倍率", "set_gravity": "重力设置", "spawn_object": "添加物体", "remove_object": "移除天体", "list_objects": "天体清单", "modify_property": "修改物体", "get_scene_state": "读取现场", "get_experiment_data": "读取测量", "show_chart": "实时图表", "focus_object": "镜头聚焦", "set_quality": "切换画质", "generate_report": "导出报告", "compare_experiments": "对照积分", "propose_placement": "试放草案", "propose_sandbox_edit":"轨道对比方案", "focus_pair":"双天体镜头", "get_collision_timeline":"实算碰撞", "preview_orbits": "沙盒预演", "configure_system": "参数设置"}
+	var labels = {"create_experiment": "创建实验", "set_paused": "仿真状态", "set_time_scale": "时间倍率", "set_gravity": "重力设置", "spawn_object": "添加物体", "remove_object": "移除天体", "list_objects": "天体清单", "modify_property": "修改物体", "get_scene_state": "读取现场", "get_experiment_data": "读取测量", "show_chart": "实时图表", "focus_object": "镜头聚焦", "set_quality": "切换画质", "generate_report": "导出报告", "compare_experiments": "对照积分", "apply_scene_edits":"批量修改", "focus_pair":"双天体镜头", "get_collision_timeline":"实算碰撞", "configure_system": "参数设置"}
 	last_status = ("已执行 · " if result.get("ok", false) else "已拒绝 · ") + str(labels.get(n, n))
-	if result.get("ok", false) and n == "propose_sandbox_edit": last_status = "待确认 · 轨道对比方案"
 	if result.get("ok", false) and n == "show_chart":
 		return # 图像和真实采样说明已由该工具直接写入流内。
 	log_message(last_status, summarize(result, n))
@@ -503,10 +491,9 @@ func show_result(n: String, result: Dictionary) -> void:
 func summarize(result: Dictionary, tool: String = "") -> String:
 	if not result.get("ok", false):
 		return str(result.get("error", "操作失败"))
-	if tool == "propose_sandbox_edit": return str(result.get("message", ""))
+	if tool == "apply_scene_edits": return "已直接应用 %d 项修改。/撤销 可一次恢复。" % result.edits_count
 	if tool == "focus_pair": return str(result.get("message", ""))
 	if tool == "get_collision_timeline": return str(result.get("message", ""))
-	if tool == "propose_placement": return "待确认 · 碰撞预演｜%s（标准月球质量与半径）\n%s\n虚线为相对%s的轨迹；目标按物理大小显示，接触以实算为准。现场暂时定格。说「就这样」放入，或说「让它擦过」「取消方案」。" % [result.candidate,result.summary,result.target]
 	if result.has("data"):
 		var d: Dictionary = result.data
 		var rows: Array = d.last_samples
@@ -519,7 +506,6 @@ func summarize(result: Dictionary, tool: String = "") -> String:
 	if result.has("gravity"): return "当前重力 %s m/s²。" % result.gravity
 	if result.has("focused_object"): return "镜头目标：%s。" % result.name
 	if tool == "list_objects": return summarize_solar_list(result.get("objects", []))
-	if tool == "preview_orbits": return summarize_solar_preview(result)
 	if tool == "modify_property" and result.get("property", "") in ["volume_factor", "volume_km3", "radius_km", "physical_radius"] and result.has("before") and result.has("after"):
 		return summarize_solar_resize(result)
 	if tool == "spawn_object" or tool == "remove_object":
@@ -568,14 +554,6 @@ func summarize_solar_resize(result: Dictionary) -> String:
 	var status := "保持质量，密度随尺寸变化。" if result.get("mass_policy") == "constant_mass" else "保持密度，质量和引力按新尺寸更新。"
 	return "%s · 体积 ×%s，半径 ×%s\n物理半径 %s → %s km\n质量 %s → %s 太阳质量\n%s%s" % [after.name, solar_scalar(ratio * ratio * ratio), solar_scalar(ratio), solar_scalar(before.radius_km), solar_scalar(after.radius_km), solar_scalar(before.mass_solar), solar_scalar(after.mass_solar), status, "当前已暂停，/继续 后按新数值计算。" if sim.paused else "仿真继续运行。"]
 
-func summarize_solar_preview(result: Dictionary) -> String:
-	var distances := ""
-	if result.get("initial_distance_au") != null:
-		distances = "\n距离：%s → %s AU。" % [solar_scalar(result.initial_distance_au), solar_scalar(result.final_distance_au) if result.get("final_distance_au") != null else "不适用，天体或参照已消失"]
-	var stop: String = "\n停止原因：%s" % result.stop_reason if not result.get("stop_reason", "").is_empty() else ""
-	var label: String = "%s 相对 %s" % [result.name, result.reference_name] if result.has("reference_name") else str(result.name)
-	return "%s：实际计算 %s / %s 天（%s）。%s\n检测到 %d 个碰撞事件。%s\n这是当前模型的有限时长推演，现场未改变，不是长期天文预报。" % [label, solar_scalar(result.calculated_days), solar_scalar(result.requested_days), "完成" if result.complete else "提前停止", distances, result.events.size(), stop]
-
 func submit_chat(raw: String) -> void:
 	var text: String = raw.strip_edges()
 	prompt_box.text = ""
@@ -589,24 +567,20 @@ func submit_chat(raw: String) -> void:
 		log_message("Physica", "密钥已存入本次运行内存，不写入配置、聊天记录、存档或报告。")
 		return
 	log_message("你", "/密钥" if text.begins_with("/密钥") else text)
-	if solar_only and handle_workbench_control(text): return
 	if solar_only and replay_source != null and not text.begins_with("/"):
 		log_message("回看", "当前是只读回看。输入 /返回现场 退出。")
 		return
-	if solar_only and handle_placement_control(text): return
-	if solar_only and text.begins_with("/试放") and not ai.busy:
-		try_local_placement(text)
-	elif text.begins_with("/"):
+	# Old chat links or pasted confirmations cannot repeat an earlier edit.
+	if text.strip_edges().rstrip("。！! ") in ["确认","就这样","确认放置","确认方案","应用方案","取消方案","按这个放","重新试放","回到放置前重试"]:
+		log_message("Physica", "没有待确认的操作；现场未改变。")
+		return
+	if text.begins_with("/"):
 		local_command(text)
 	elif ai.busy:
 		log_message("Physica", "模型仍在处理，可输入 /取消；已执行的工具操作会保留。")
-	elif solar_only and (ai.endpoint.is_empty() or ai.model.is_empty()) and try_exact_solar_comparison(text):
-		pass # A single documented local comparison, not arbitrary language parsing.
-	elif solar_only and not sandbox_draft.is_empty() and (ai.endpoint.is_empty() or ai.model.is_empty()):
-		log_message("试放对比", "仍有待确认方案。输入 /确认方案、/取消方案，或用 /预演修改 提供新的修改清单。")
-	elif solar_only and (try_earth_moon_phrase(text) or (not placement_intent(text) and try_solar_size_phrase(text))):
-		pass # A narrowly recognized local command. Do not send it or charge for it.
-	elif solar_only and (ai.endpoint.is_empty() or ai.model.is_empty()) and try_local_placement(text):
+	elif solar_only and (try_earth_moon_phrase(text) or (not AIClient.read_only_request(text) and try_solar_size_phrase(text))):
+		pass # Exact local syntax; other natural language goes through validated tools.
+	elif solar_only and (ai.endpoint.is_empty() or ai.model.is_empty()) and not AIClient.read_only_request(text) and try_local_near_body(text):
 		pass
 	elif ai.endpoint.is_empty() or ai.model.is_empty():
 		log_message("Physica", "当前是本地模式。可直接输入 /天体、/地月 或 /体积 太阳 1/10。更多见 /帮助；其他自然语言可在左下角齿轮配置模型后使用。" if solar_only else "当前离线，尚未连接大模型。输入 /帮助 查看离线命令。")
@@ -621,20 +595,14 @@ func local_command(text: String) -> void:
 	if replay_source != null and not command in ["/返回现场", "/回看", "/碰撞时间线", "/碰撞详情", "/帮助", "/总览", "/聚焦", "/同框", "/瞄准", "/近轨", "/地月", "/跳过", "/解锁"]:
 		log_message("回看", "历史是只读的；输入 /返回现场 再修改或保存。")
 		return
-	if not sandbox_draft.is_empty() and not command in ["/取消", "/预演修改", "/帮助", "/数据", "/天体", "/总览", "/跳过", "/同框", "/瞄准", "/聚焦", "/碰撞时间线", "/碰撞详情"]:
-		log_message("试放对比", "先 /确认方案 或 /取消方案，再修改现场。")
-		return
-	if not placement_draft.is_empty() and not command in ["/取消","/帮助","/数据","/天体","/图表","/聚焦","/试放","/总览","/地月","/近轨"]:
-		log_message("试放","当前有待确认草案。先说「取消方案」或「就这样」，再改变现场。")
-		return
 	if ai.busy and not command in ["/取消", "/帮助", "/数据", "/天体"]:
 		log_message("Physica", "请先 /取消 当前模型请求，再执行其他本地操作。")
 		return
 	match command:
-		"/预演修改":
+		"/批量修改":
 			var args = Router.parse_json(text.trim_prefix(command).strip_edges())
-			if args is Dictionary: run_tool("propose_sandbox_edit", args)
-			else: log_message("试放对比", "用法：/预演修改 {\"edits\":[{\"tool\":\"modify_property\",\"arguments\":{\"name\":\"太阳\",\"property\":\"volume_factor\",\"value\":0.1}}],\"target_name\":\"地球\",\"reference_name\":\"太阳\",\"duration_days\":365.25}")
+			if args is Dictionary: run_tool("apply_scene_edits", args)
+			else: log_message("Physica", "用法：/批量修改 {\"edits\":[{\"tool\":\"modify_property\",\"arguments\":{\"name\":\"地球\",\"property\":\"mass\",\"value\":0.00001}}]}")
 		"/同框", "/瞄准":
 			var labels := text.trim_prefix(command).strip_edges().split("|", false) if "|" in text else parts.slice(1)
 			if labels.size() != 2:
@@ -647,15 +615,15 @@ func local_command(text: String) -> void:
 				return
 			run_tool("get_collision_timeline", {"event_id": parts[1].trim_prefix("#").to_int()} if command == "/碰撞详情" else {})
 		"/回看":
-			if parts.size() != 3 or not parts[1].trim_prefix("#").is_valid_int() or not parts[2] in ["前","后"] or ai.busy or awaiting_key or not placement_draft.is_empty() or not sandbox_draft.is_empty():
-				log_message("回看", "先取消正在进行的草案或请求。用法：/回看 事件编号 前（或 后）。")
+			if parts.size() != 3 or not parts[1].trim_prefix("#").is_valid_int() or not parts[2] in ["前","后"] or ai.busy or awaiting_key:
+				log_message("回看", "请先结束正在进行的请求。用法：/回看 事件编号 前（或 后）。")
 				return
 			open_collision_replay(parts[1].trim_prefix("#").to_int(), "before" if parts[2] == "前" else "after")
 		"/返回现场":
 			close_collision_replay()
 		"/帮助":
 			if solar_only:
-				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n试放：在地球旁边试放一颗月球大小的天体，先算会不会撞；让它擦过／撞向／绕行。\n通用修改：配置模型后可说「先把太阳体积缩到 1/10，再比较地球接下来一年轨道」；也可 /预演修改 使用 JSON。/确认方案 才提交，/取消方案 放弃。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看视界、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/撞击演示：查看三天体碰撞演示及确认说明。\n/预演 地球 90 太阳：复制当前场景计算，不改现场。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
+				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n明确的修改直接应用，/撤销 恢复上一步；多项操作可用 /批量修改。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看视界、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/撞击演示：直接切换到三天体碰撞现场，/撤销 返回。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
 				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
@@ -702,26 +670,13 @@ func local_command(text: String) -> void:
 				run_tool("remove_object", solar_target(" ".join(parts.slice(1))))
 			else:
 				log_message("Physica", "用法：/移除 天体名或编号；可用 /撤销 恢复。")
-		"/预演":
-			if not solar_only: return
-			if parts.size() != 4 or not parts[2].is_valid_float() or not is_finite(parts[2].to_float()):
-				log_message("Physica", "用法：/预演 天体名 天数 参照天体名，例如 /预演 地球 90 太阳。")
-			else:
-				run_tool("preview_orbits", {"name": parts[1], "duration_days": parts[2].to_float(), "reference_name": parts[3]})
 		"/黑洞状态":
 			if solar_only: show_black_hole_status(" ".join(parts.slice(1)))
-		"/黑洞演示":
+		"/黑洞演示","/撞击演示":
 			if not solar_only: return
-			if parts.size() == 2 and parts[1] == "确认":
-				start_impact_demo(true)
-			else:
-				log_message("黑洞演示", "一个未解析内部结构的质点从静止直落，一颗普通行星带切向速度绕行。输入 /黑洞演示 确认 才替换现场；/撤销 可恢复。不改磁盘存档。")
-		"/撞击演示":
-			if not solar_only: return
-			if parts.size() == 2 and parts[1] == "确认":
-				start_impact_demo()
-			else:
-				log_message("撞击演示", "这是三颗假想天体的接触实验：先看一次数值碎裂，再观察碎片是否撞上第三个天体。输入 /撞击演示 确认 才会替换当前现场；可立即用 /撤销 恢复原场景、相机和采样。不改磁盘存档。")
+			if parts.size() == 1 or (parts.size() == 2 and parts[1] == "确认"):
+				start_impact_demo(command == "/黑洞演示")
+			else: log_message("Physica","用法：%s，直接切换演示；/撤销 可恢复。" % command)
 		"/数据": show_result("get_experiment_data", router.execute("get_experiment_data"))
 		"/图表":
 			var metric: String = parts[1] if parts.size() > 1 else "能量"
@@ -1023,7 +978,7 @@ func show_live_chart(metric: String) -> void:
 	transcript.add_text("\n\n")
 
 func _physics_process(dt: float) -> void:
-	if not ready_done or sim.paused or replay_source != null or not placement_draft.is_empty() or not sandbox_draft.is_empty():
+	if not ready_done or sim.paused or replay_source != null:
 		return
 	# Godot already applied Engine.time_scale. Keep preview solvers in physical
 	# units and preserve the staged impact demo's separately calibrated playback.
@@ -1093,13 +1048,13 @@ func _process(_dt: float) -> void:
 func refresh_chat_actions() -> void:
 	var arrival: bool = lab.startup_flight and lab.flight_start_us >= 0
 	var state: String = "%s|%s|%s|%s|%s|%s" % [sim.paused, ai.busy, not ai.endpoint.is_empty() and not ai.model.is_empty(), awaiting_key, undo_stack.is_empty(), arrival]
-	if solar_only: state += "|draft=%s|compare=%s|replay=%s|pair=%s" % [not placement_draft.is_empty(), not sandbox_draft.is_empty(), replay_source != null, lab.pair_mode]
+	if solar_only: state += "|replay=%s|pair=%s" % [replay_source != null, lab.pair_mode]
 	if solar_only: state += "|%d|%s|%s|%d" % [lab.focus_id, lab.overview_composed, lab.earth_moon_composed, sim.topology_revision]
 	var lunar_hint: String = lab.lunar_view_hint() if solar_only else ""
 	state += "|moon=" + lunar_hint
 	if state == previous_action_state: return
 	previous_action_state = state
-	var can_frame_moon: bool = not lunar_hint.is_empty() and not awaiting_key and not ai.busy and replay_source == null and placement_draft.is_empty() and sandbox_draft.is_empty()
+	var can_frame_moon: bool = not lunar_hint.is_empty() and not awaiting_key and not ai.busy and replay_source == null
 	connection_hint.mouse_filter = Control.MOUSE_FILTER_STOP if can_frame_moon else Control.MOUSE_FILTER_IGNORE
 	connection_hint.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if can_frame_moon else Control.CURSOR_ARROW
 	connection_hint.tooltip_text = "点击同时观察地球与月球" if can_frame_moon else ""
@@ -1112,21 +1067,10 @@ func refresh_chat_actions() -> void:
 		if lab.focus_id >= 0 and lab.focus_id < sim.bodies.size(): mode_hint = "跟随 " + str(sim.bodies[lab.focus_id].name)
 		connection_hint.text = mode_hint + " · H 总览"
 		if not lunar_hint.is_empty(): connection_hint.text = lunar_hint + " · /地月"
-	if not placement_draft.is_empty(): connection_hint.text = "待确认试放 · 现场定格"
 	actions.clear()
 	if replay_source != null:
 		connection_hint.text = "历史回看 · 只读"
 		add_chat_link("返回现场", "/返回现场")
-		return
-	if not sandbox_draft.is_empty():
-		connection_hint.text = "待确认方案 · 现场定格"
-		if not ai.busy and not awaiting_key:
-			add_chat_link("确认方案", "/确认方案")
-			add_chat_link("取消方案", "/取消方案")
-			return
-	if not placement_draft.is_empty() and not ai.busy and not awaiting_key:
-		add_chat_link("确认放置", "/确认放置")
-		add_chat_link("取消方案", "/取消方案")
 		return
 	if awaiting_key:
 		actions.add_text("密钥仅用于本次运行。Esc 取消输入。")
@@ -1154,15 +1098,12 @@ func add_chat_link(label: String, command: String) -> void:
 
 func _on_lunar_hint_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
-		if solar_only and not awaiting_key and not ai.busy and replay_source == null and placement_draft.is_empty() and sandbox_draft.is_empty() and not lab.lunar_view_hint().is_empty():
+		if solar_only and not awaiting_key and not ai.busy and replay_source == null and not lab.lunar_view_hint().is_empty():
 			connection_hint.accept_event()
 			local_command("/地月")
 
 func _on_chat_action(command) -> void:
-	if command in ["/确认放置","/取消方案"] and not ai.busy and not awaiting_key:
-		submit_chat(command)
-		return
-	if awaiting_key or not command in ["/地月", "/碰撞时间线", "/继续", "/暂停", "/天体", "/图表 距离", "/数据", "/帮助", "/取消", "/撤销"]: return
+	if awaiting_key or not command in ["/返回现场","/地月", "/碰撞时间线", "/继续", "/暂停", "/天体", "/图表 距离", "/数据", "/帮助", "/取消", "/撤销"]: return
 	local_command(command)
 	last_message_ms = Time.get_ticks_msec()
 
@@ -1273,207 +1214,27 @@ func write_report() -> Dictionary:
 	lab.capture_rigids()
 	return Storage.report(sim, data_directory.path_join("reports"), router.audit)
 
-# Planned additions are distinct from the live solar system. While reviewing a draft
-# the integration clock (but not the camera, controls or networking) is held.
-func placement_intent(text: String) -> bool:
-	var t := "".join(text.to_lower().split(" ",false)).replace("\t","").replace("\n","").replace("　","")
-	for marker in ["先别执行","先不执行","别执行","不要执行","暂不执行","不要操作","先别改","先不改","别真的","不要修改","别修改","先问","先试","只看看","看一看","dryrun","don'texecute","donotexecute","比较", "对比", "试验一下", "先把", "改了会怎样", "不真的改", "试放", "试着放", "预演", "预览", "草案", "先算", "先模拟", "会不会撞", "会撞上", "假如", "假设", "如果加", "先看看", "先看下", "先别加", "先不要加", "先不加", "先不放", "不要直接", "preview", "propos", "whatif"]:
-		if t.contains(marker): return true
-	if (t.contains("看看") or t.contains("会怎样") or t.contains("会如何") or t.contains("会怎么样")) and (t.contains("后") or t.contains("改") or t.contains("缩") or t.contains("增") or t.contains("删")): return true
-	return t.contains("月球大小") or t.contains("月球那么大") or not placement_draft.is_empty() or not sandbox_draft.is_empty()
-
-func propose_placement(args: Dictionary) -> Dictionary:
-	if replay_source != null or not sandbox_draft.is_empty(): return Router.fail("先返回现场或取消通用方案，再试放标准卫星。")
-	if not solar_only or sim.mode != "orbit": return Router.fail("仅太阳系支持试放。")
-	if args.has("target_uid") and args.has("target_name"): return Router.fail("请选择 target_uid 或 target_name，不要同时指定。")
-	var id := -1
-	if args.has("target_uid"): id = Router.solar_index(sim.bodies, {"uid":args.target_uid})
-	elif args.has("target_name"): id = Router.solar_index(sim.bodies, {"name":args.target_name})
-	elif not placement_draft.is_empty(): id = Router.solar_index(sim.bodies, {"uid":placement_draft.target_uid})
-	elif selected_id >= 0 and selected_id < sim.bodies.size(): id = selected_id
-	if id < 0: return Router.fail("请点选一个目标天体，或明说「在地球旁边试放」。")
-	var mode = args.get("mode","orbit")
-	var label = args.get("name", placement_draft.get("name","试放卫星"))
-	var days = args.get("duration_days",3.0)
-	if not mode is String or not mode in ["impact","flyby","orbit"] or not Router.number(days,0.01,30) or not Router.usable_name(label): return Router.fail("试放支持绕行、擦过或撞向；时长 0.01–30 天，名称须唯一。")
-	if not args.has("name") and placement_draft.is_empty():
-		var suffix := 2
-		while Router.lookup_name(sim.bodies,label) != -1:
-			label = "试放卫星%d" % suffix
-			suffix += 1
-	var target: Dictionary = sim.bodies[id]
-	var draft: Dictionary = PlacementPreview.build(sim, int(target.uid), mode, label, float(days))
-	if not draft.get("ok", false): return draft
-	if placement_draft.is_empty(): placement_view = lab.capture_view()
-	placement_draft = draft
-	placement_draft["name"] = label
-	placement_draft["target_uid"] = int(target.uid)
-	placement_draft["mode"] = mode
-	placement_stamp = placement_signature()
-	if not PlacementVisual.show_preview(lab, draft):
-		discard_placement()
-		return Router.fail("可绘制的真实轨迹采样不足，本次不产生可确认方案；请更换方向或时长。")
-	previous_action_state = ""
-	refresh_chat_actions()
-	return {"ok":true, "pending_confirmation":true, "target":target.name, "candidate":label, "mode":mode, "target_hit":draft.target_hit, "elapsed_days":draft.elapsed_days, "requested_days":days, "complete":draft.complete, "summary":draft.summary, "stop_reason":draft.get("stop_reason",""), "sample_count":draft.path.size()}
-
-func placement_signature() -> Array:
-	# Avoid hash collisions or stale selection index; draft is bounded to 64 bodies.
-	return [sim.mode,sim.time,sim.g_constant,sim.softening,sim.collision_mode,sim.topology_revision,sim.bodies.duplicate(true)]
-
-func discard_placement() -> void:
-	PlacementVisual.clear(lab)
-	placement_draft = {}
-	placement_stamp = []
-	if not placement_view.is_empty():
-		lab.restore_view(placement_view)
-		placement_view = {}
-	previous_action_state = ""
-
-func commit_placement() -> Dictionary:
-	if placement_draft.is_empty(): return Router.fail("没有待确认的试放方案。")
-	if placement_stamp != placement_signature():
-		discard_placement()
-		return Router.fail("现场已改变，旧方案已取消；请重新预演。")
-	var args: Dictionary = placement_draft.spawn_args.duplicate(true)
-	var retry := {"target_uid":placement_draft.target_uid,"mode":placement_draft.mode,"duration_days":placement_draft.requested_days,"name":placement_draft.name}
-	discard_placement()
-	var result: Dictionary = run_tool("spawn_object", args, false)
-	if result.get("ok",false) and not undo_stack.is_empty():
-		last_placement_args = retry
-		last_placement_undo = undo_stack.back()
-	return result
-
-func handle_placement_control(text: String) -> bool:
-	var t := text.strip_edges().trim_suffix("。").trim_suffix("！").trim_suffix("!").strip_edges()
-	var confirm := t in ["就这样","确认放置","按这个放","应用方案","/确认放置"]
-	var cancel := t in ["取消方案","取消试放","不放了","算了","/取消方案"]
-	var retry := t in ["回到放置前重试","回到撞前重试","重新试放","/重试放置"]
-	if not (confirm or cancel or retry): return false
-	if ai.busy:
-		log_message("试放", "请先 /取消 模型等待，或等回复结束，再确认、重试或取消方案。")
-		return true
-	if retry:
-		if not placement_draft.is_empty() or last_placement_undo.is_empty() or undo_stack.is_empty() or not is_same(last_placement_undo,undo_stack.back()):
-			log_message("试放","只有最近一次编辑仍是这次放置时，才能回到放置前重试。")
-		else:
-			var undone: Dictionary = undo_last()
-			if undone.ok: run_tool("propose_placement",last_placement_args.duplicate(true))
-			else: log_message("试放",str(undone.error))
-		return true
-	if placement_draft.is_empty():
-		log_message("试放","没有待确认的方案；现场未改变。")
-	elif cancel:
-		discard_placement()
-		log_message("试放","已取消方案；没有添加天体，恢复预演前的运行或暂停状态。")
-	else:
-		var response := commit_placement()
-		if response.get("ok",false):
-			log_message("已确认放置","%s 已加入真实仿真。说「回到放置前重试」可以换个方向再比较。" % response.name)
-		else: log_message("未放置",str(response.error))
-	return true
-
-func try_local_placement(text: String) -> bool:
-	var t := text.strip_edges().replace(" ","")
-	var retry := not placement_draft.is_empty()
-	var has_size := t.contains("月球大小") or t.contains("月球那么大") or t.contains("月球一样大") or t.contains("卫星")
-	var basic := t.begins_with("/试放") or t.contains("试放")
-	if not basic and not (retry or (has_size and (t.contains("加") or t.contains("放")))): return false
-	var mode := "orbit"
-	if t.contains("擦过") or t.contains("掠过") or t.contains("绕开") or t.contains("避开") or t.contains("不撞"):
-		mode = "flyby"
-	elif t.contains("撞向") or t.contains("撞击") or t.contains("朝它撞") or t.contains("直接撞") or t.contains("对准") or t.contains("正面撞"):
-		mode = "impact"
-	elif retry and not basic and not t.contains("绕") and not has_size:
-		return false
-	var a := {"mode":mode}
-	for body in sim.bodies:
-		var label: String = body.name
-		var target_text := t.replace("月球大小","").replace("月球那么大","").replace("月球一样大","")
-		if target_text.contains(label):
-			if a.has("target_name"):
-				log_message("本地试放","请一次指定一个参考天体。")
+# Limited, exact offline language shortcut; it does not parse hypothetical or
+# compound instructions. Connected clients use the same validated live tools.
+func try_local_near_body(text: String) -> bool:
+	var phrase := text.strip_edges().replace(" ","").trim_suffix("。").trim_suffix("！").trim_suffix("!")
+	for b in sim.bodies:
+		for location in ["旁边","旁","附近"]:
+			var prefix: String = "在" + str(b.name) + location
+			if not phrase.begins_with(prefix): continue
+			var rest := phrase.trim_prefix(prefix)
+			for kind_label in SOLAR_KINDS:
+				var exact := false
+				for verb in ["放","放置","添加","加"]:
+					for numeral in ["","一个","一颗","个","颗"]:
+						if rest == verb + numeral + str(kind_label): exact = true
+				if not exact: continue
+				var spacing := maxf(0.02, float(b.physical_radius) * 5.0)
+				var args := {"kind": SOLAR_KINDS[kind_label], "relative_to":b.name,"position":[0.0,spacing,0.0],"velocity":[0.0,0.0,0.0]}
+				var result := run_tool("spawn_object",args)
+				if result.ok: log_message("本地放置","距%s %s AU，初速与它相同；质量使用%s默认值。/撤销 可恢复。" % [b.name,solar_scalar(spacing),kind_label])
 				return true
-			a["target_name"] = label
-	if not t.begins_with("/试放") and (t.contains("千米") or t.contains("公里") or t.contains("倍") or t.contains("质量") or t.contains("半径") or t.contains("天后") or t.contains("太阳大小") or t.contains("木星大小")):
-		log_message("本地试放","离线试放仅支持月球大小与质量的标准天体，不能猜测额外数值。没有改动或确认。")
-		return true
-	var out: Dictionary = router.execute("propose_placement",a)
-	log_message("本地试放 · 未调用模型",summarize(out,"propose_placement"))
-	return true
-
-# The model can propose but does not receive a commit or time-travel tool.
-func propose_sandbox_edit(args: Dictionary) -> Dictionary:
-	if replay_source != null or not placement_draft.is_empty():
-		return Router.fail("先返回现场或取消标准试放，再创建修改对比。")
-	var draft := SandboxTransaction.build(sim, args)
-	if not draft.get("ok", false): return draft
-	if sandbox_draft.is_empty(): sandbox_view = lab.capture_view()
-	sandbox_draft = draft
-	var message: Dictionary = draft.public.duplicate(true)
-	var rendered := SandboxComparisonVisual.show_paths(lab, draft)
-	message["rendered_paths"] = rendered
-	message["message"] = str(draft.summary) + ("\n蓝色虚线：原场景；橙色实线：编辑后。只画实际采样。" if rendered else "\n有效轨迹不足，未绘制对比线。")
-	message["message"] += "\n现场定格。输入 /确认方案 可应用当下的编辑，不快进；/取消方案 不改现场。"
-	return message
-
-func discard_sandbox_edit() -> void:
-	SandboxComparisonVisual.clear(lab)
-	sandbox_draft = {}
-	if not sandbox_view.is_empty(): lab.restore_view(sandbox_view)
-	sandbox_view = {}
-
-func confirm_sandbox_edit() -> Dictionary:
-	if sandbox_draft.is_empty(): return Router.fail("没有待确认的修改方案。")
-	if ai.busy or awaiting_key or replay_source != null:
-		return Router.fail("请先结束等待，或返回现场。")
-	if not SandboxTransaction.is_current(sim, sandbox_draft):
-		discard_sandbox_edit()
-		return Router.fail("现场已改变，方案已失效；请重新预演。")
-	var edited: Dictionary = sandbox_draft.edited_snapshot
-	var changes: int = sandbox_draft.edits.size()
-	var elapsed: float = sim.time
-	var retained_events: Array = sim.collision_frames.duplicate()
-	discard_sandbox_edit()
-	var before := capture_undo("apply_sandbox_proposal")
-	var chosen_uid := int(sim.bodies[selected_id].uid) if selected_id >= 0 and selected_id < sim.bodies.size() else -1
-	# Keep the runtime timeline independent from the Storage snapshot.
-	sim.restore(edited)
-	sim.softening = before.softening
-	sim.collision_frames = retained_events
-	# Visual UID migration and teleport trail clearing are the same as direct edits.
-	refresh_celestial_after_edit()
-	selected_id = Router.solar_index(sim.bodies, {"uid": chosen_uid}) if chosen_uid >= 0 else -1
-	lab.selected_id = selected_id
-	sample_clock = 0.0
-	chart.queue_redraw()
-	reset_solar_notices()
-	commit_undo(before)
-	return {"ok": true, "edits_count": changes, "model_time": elapsed}
-
-func handle_workbench_control(text: String) -> bool:
-	var phrase := text.strip_edges().trim_suffix("。").trim_suffix("！").trim_suffix("!").strip_edges()
-	var controls := ["/确认方案","确认方案","就这样","应用方案","/取消方案","取消方案","取消试放","算了"]
-	if not phrase in controls or (sandbox_draft.is_empty() and not phrase in ["/确认方案","确认方案"]): return false
-	if ai.busy or awaiting_key:
-		log_message("试放对比","请先 /取消 模型等待，或等回复结束。")
-		return true
-	if sandbox_draft.is_empty():
-		log_message("试放对比","没有待确认的修改方案。")
-	elif phrase in ["/取消方案","取消方案","取消试放","算了"]:
-		discard_sandbox_edit()
-		log_message("试放对比","已取消。模拟状态和运行/暂停状态都保持原样。")
-	else:
-		var result := confirm_sandbox_edit()
-		log_message("试放对比","已原子应用 %d 步编辑，仿真时刻未前进。可用 /撤销 一次撤回。" % result.edits_count if result.ok else result.error)
-	return true
-
-func try_exact_solar_comparison(text: String) -> bool:
-	# Standalone documented example; don't pretend this is natural-language AI.
-	var t := text.replace(" ", "").trim_suffix("。").trim_suffix("！")
-	if not t in ["把太阳缩成原体积的十分之一，先别执行，让我看看一年后地球会怎样", "把太阳缩成原体积的十分之一，先别执行，让我看看一年后地球会怎样。", "先把太阳体积缩到1/10，再比较地球接下来一年轨道","先把太阳体积缩到1/10再比较地球接下来一年轨道","先把太阳体积缩到1/10，比较地球未来一年轨道"]: return false
-	run_tool("propose_sandbox_edit", {"edits":[{"tool":"modify_property","arguments":{"name":"太阳","property":"volume_factor","value":0.1}}], "target_name":"地球", "reference_name":"太阳", "duration_days":365.25})
-	return true
+	return false
 
 func focus_solar_pair(a: Dictionary) -> Dictionary:
 	if sim.mode != "orbit" or not a.first is String or not a.second is String: return Router.fail("请输入两个当前存在的天体名称或列表编号。")

@@ -42,12 +42,10 @@ func run() -> void:
 	var before_depth: int = app.undo_stack.size()
 	var before_focus: int = app.lab.focus_id
 	var before_paths: Array = app.lab.paths.duplicate(true)
-	chat("/撞击演示")
-	check("typing plain command explains replacement and preserves live scene", app.sim.snapshot() == before and app.undo_stack.size() == before_depth and app.lab.focus_id == before_focus and "/撞击演示 确认" in history())
 	chat("/撞击演示 未确认")
-	check("incorrect confirmation does not touch the scene", app.sim.snapshot() == before and app.undo_stack.size() == before_depth and app.chart_embedded)
-	chat("/撞击演示 确认")
-	check("only explicit confirmation switches to a validated fresh three-body setup", app.sim.bodies.size() == 3 and app.sim.events.is_empty() and app.sim.time == 0.0 and Storage.validate(app.sim.snapshot()).is_empty())
+	check("unrecognized demo arguments cannot replace the scene", app.sim.snapshot() == before and app.undo_stack.size() == before_depth and app.lab.focus_id == before_focus and app.chart_embedded)
+	chat("/撞击演示")
+	check("plain explicit demo command starts a validated scene immediately", app.sim.bodies.size() == 3 and app.sim.events.is_empty() and app.sim.time == 0.0 and Storage.validate(app.sim.snapshot()).is_empty())
 	check("start is one undoable operation, documented slow motion, entirely local", app.undo_stack.size() == before_depth + 1 and app.sim.time_scale == 0.1 and is_equal_approx(Engine.time_scale, 0.1) and not app.sim.paused and not app.chart_embedded and "假想天体" in history() and app.ai.rounds == 0 and not app.ai.busy)
 	for i in range(460):
 		app._physics_process(0.1 / 120.0)
