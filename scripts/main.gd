@@ -21,6 +21,9 @@ var placement_view: Dictionary = {}
 var last_placement_undo: Dictionary = {}
 var last_placement_args: Dictionary = {}
 const TITLES = {"orbit": "行星轨道", "three_body": "八字三体", "rigid": "刚体碰撞", "lorenz": "洛伦兹吸引子", "double_pendulum": "双摆"}
+# Solar integrator: years; Godot physics delta: playback-scaled seconds.
+const SOLAR_DAYS_PER_SECOND := 3.0
+const SOLAR_YEARS_PER_SECOND := SOLAR_DAYS_PER_SECOND / 365.25
 const SOLAR_KINDS := {"恒星": "star", "行星": "planet", "卫星": "moon", "黑洞": "black_hole"}
 const SOLAR_KIND_LABELS := {"star": "恒星", "planet": "行星", "moon": "卫星", "black_hole": "黑洞"}
 const EARTH_MOON_PHRASES := ["地月同屏", "看地月同屏", "看一下地月同屏", "地球和月球同屏", "同时看地球和月球", "同时显示地球和月球", "一起看地球和月球"]
@@ -649,7 +652,7 @@ func local_command(text: String) -> void:
 			close_collision_replay()
 		"/帮助":
 			if solar_only:
-				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n试放：在地球旁边试放一颗月球大小的天体，先算会不会撞；让它擦过／撞向／绕行。\n通用修改：配置模型后可说「先把太阳体积缩到 1/10，再比较地球接下来一年轨道」；也可 /预演修改 使用 JSON。/确认方案 才提交，/取消方案 放弃。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/撞击演示：查看三天体碰撞演示及确认说明。\n/预演 地球 90 太阳：复制当前场景计算，不改现场。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
+				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n试放：在地球旁边试放一颗月球大小的天体，先算会不会撞；让它擦过／撞向／绕行。\n通用修改：配置模型后可说「先把太阳体积缩到 1/10，再比较地球接下来一年轨道」；也可 /预演修改 使用 JSON。/确认方案 才提交，/取消方案 放弃。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/撞击演示：查看三天体碰撞演示及确认说明。\n/预演 地球 90 太阳：复制当前场景计算，不改现场。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键或双指滚动平移，滚轮或捏合缩放。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
 				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
@@ -970,7 +973,12 @@ func show_live_chart(metric: String) -> void:
 func _physics_process(dt: float) -> void:
 	if not ready_done or sim.paused or replay_source != null or not placement_draft.is_empty() or not sandbox_draft.is_empty():
 		return
-	sim.step(dt)
+	# Godot already applied Engine.time_scale. Keep preview solvers in physical
+	# units and preserve the staged impact demo's separately calibrated playback.
+	var model_dt := dt
+	if solar_only and sim.mode == "orbit" and impact_demo_previous_scale <= 0.0:
+		model_dt *= SOLAR_YEARS_PER_SECOND
+	sim.step(model_dt)
 	lab.capture_rigids()
 	lab.update_visuals()
 	if solar_only:
@@ -1160,7 +1168,10 @@ func load_settings() -> void:
 
 func save_experiment(path: String) -> Dictionary:
 	lab.capture_rigids()
-	var err = Storage.write_json(path, sim.snapshot())
+	var data: Dictionary = sim.snapshot()
+	if solar_only and impact_demo_previous_scale > 0.0:
+		data["impact_demo_previous_scale"] = impact_demo_previous_scale
+	var err = Storage.write_json(path, data)
 	return {"ok": err == OK, "path": path, "error_code": err}
 
 func load_experiment(path: String) -> Dictionary:
@@ -1170,9 +1181,12 @@ func load_experiment(path: String) -> Dictionary:
 	if not result.ok: return result
 	if solar_only and result.data.mode != "orbit":
 		return Router.fail("此版仅载入太阳系存档；旧实验文件未删除，可用旧版本打开。")
+	if result.data.has("impact_demo_previous_scale") and not Router.number(result.data.impact_demo_previous_scale, 0.1, 4.0):
+		return Router.fail("撞击演示播放倍率无效")
 	var before: Dictionary = capture_undo("load_experiment")
 	create_experiment(result.data.mode)
 	sim.restore(result.data)
+	if solar_only: impact_demo_previous_scale = result.data.get("impact_demo_previous_scale", -1.0)
 	reset_solar_notices()
 	Engine.time_scale = sim.time_scale
 	if sim.mode == "rigid": lab.restore_rigids(sim.rigid_state.duplicate(true))

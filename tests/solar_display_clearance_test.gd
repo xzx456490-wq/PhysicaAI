@@ -135,11 +135,32 @@ func run() -> void:
 	# orbit. An initial-state-only radius clamp would fail near perihelion.
 	var min_mercury_dist := INF
 	var min_mesh_gap := INF
+	var min_sun_radius := INF
+	var max_sun_radius := 0.0
+	var min_projected := INF
+	var max_projected := 0.0
+	# Zoom the fixed overview into the inner system so a wobble is measurable
+	# in pixels. Never reframe the camera when Mercury moves.
+	lab.solar_zoom(0.04)
+	lab.skip_flight()
 	for i in 32:
 		app.sim.step(3.0 / 365.25)
 		lab.update_visuals()
 		lab.update_camera()
 		min_mercury_dist = minf(min_mercury_dist,S.distance64(app.sim.bodies[si].p,app.sim.bodies[mi].p))
-		min_mesh_gap = minf(min_mesh_gap,float(measure().gap_world))
+		var sample := measure()
+		min_mesh_gap = minf(min_mesh_gap,float(sample.gap_world))
+		min_sun_radius = minf(min_sun_radius,float(sample.sun_radius))
+		max_sun_radius = maxf(max_sun_radius,float(sample.sun_radius))
+		var center: Vector3 = lab.bodies_visual[si].global_position
+		var offset := c.global_basis.x.normalized()*float(sample.sun_radius)
+		var diameter := c.unproject_position(center-offset).distance_to(c.unproject_position(center+offset))
+		min_projected = minf(min_projected,diameter)
+		max_projected = maxf(max_projected,diameter)
 	ck("Mercury perihelion stays clear over 96 simulated days",min_mercury_dist < 0.32 and min_mesh_gap > 0 and app.sim.events.is_empty() and app.sim.step_issue.is_empty(),{"min_mercury_au": min_mercury_dist, "min_mesh_gap":min_mesh_gap})
+	ck("steady solar mesh over a complete Mercury orbit",max_sun_radius-min_sun_radius < 1e-6,{"min_radius":min_sun_radius,"max_radius":max_sun_radius})
+	ck("fixed overview has no solar disc pulsing in projection",min_projected>1.0 and max_projected/min_projected<1.003,{"min_px":min_projected,"max_px":max_projected})
+	var resized: Dictionary = app.run_tool("modify_property",{"name":"太阳","property":"volume_factor","value":0.125},false)
+	lab.update_visuals()
+	ck("a real change to solar radius still halves the displayed disc",resized.get("ok",false) and absf(float(measure().sun_radius)/max_sun_radius-0.5)<0.00001)
 	quit(1 if failures else 0)
