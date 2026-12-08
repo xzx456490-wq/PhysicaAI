@@ -666,7 +666,7 @@ func local_command(text: String) -> void:
 			close_collision_replay()
 		"/帮助":
 			if solar_only:
-				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n明确的修改直接应用，/撤销 恢复上一步；多项操作可用 /批量修改。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/速度矢量 月球 地球（或先点选后只输参照天体；关闭：/速度矢量 关闭）。\n/第三体引力 月球 地球：瞬时差分引力，不预测。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/小行星带 [斜视|俯视|近景]：程序化主带景观，不是 N 体名单。\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看视界、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/撞击演示：直接切换到三天体合并碰撞现场，/撤销 返回。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键可主动解锁并平移；自由视角可双指平移。滚轮或捏合缩放，保持当前跟随。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
+				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n明确的修改直接应用，/撤销 恢复上一步；多项操作可用 /批量修改。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/速度矢量 月球 地球（或先点选后只输参照天体；关闭：/速度矢量 关闭）。\n/第三体引力 月球 地球：瞬时差分引力，不预测。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/小行星带 [斜视|俯视|近景]：程序化主带景观，不是 N 体名单。\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看视界、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/落入 太阳 黑洞：修改双方速度为相对静止，不改位置；暂停时需 /继续，可撤销。\n/撞击演示：直接切换到三天体合并碰撞现场，/撤销 返回。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键可主动解锁并平移；自由视角可双指平移。滚轮或捏合缩放，保持当前跟随。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
 				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
@@ -715,6 +715,8 @@ func local_command(text: String) -> void:
 				log_message("Physica", "用法：/移除 天体名或编号；可用 /撤销 恢复。")
 		"/黑洞状态":
 			if solar_only: show_black_hole_status(" ".join(parts.slice(1)))
+		"/落入":
+			if solar_only: prepare_radial_infall(parts)
 		"/黑洞演示","/撞击演示":
 			if not solar_only: return
 			if parts.size() == 1 or (parts.size() == 2 and parts[1] == "确认"):
@@ -874,6 +876,47 @@ func start_impact_demo(black_hole := false) -> void:
 		return
 	log_message("撞击演示", "已开始三颗假想天体的演示（%s× 慢动作），不是现实天体或实际天文预测。真接触时短闪，两个天体合并成一个，不生成碎片。只有合并体继续实算撞上下一目标，才产生第二次合并。Esc 收起聊天可完整看画面，/撤销 返回演示前的现场。" % solar_scalar(sim.time_scale))
 
+# Prepare a different initial condition through the same atomic, validated edit
+# route as AI tools. Remove relative motion, preserving pair COM momentum;
+# do not move bodies, advance time, change a capture radius or create an event.
+func infall_pair() -> Array:
+	var slots: Vector2i = lab.edit_encounter.slots
+	if sim.mode != "orbit" or slots.x < 0 or slots.y < 0 or slots.x >= sim.bodies.size() or slots.y >= sim.bodies.size(): return []
+	var a: Dictionary = sim.bodies[slots.x]
+	var b: Dictionary = sim.bodies[slots.y]
+	if Simulation._bh(a) == Simulation._bh(b): return []
+	return [b,a] if Simulation._bh(a) else [a,b]
+
+func prepare_radial_infall(parts: PackedStringArray) -> void:
+	var pair: Array = []
+	if parts.size() == 1:
+		lab.edit_encounter.refresh(true)
+		pair = infall_pair()
+	elif parts.size() == 3:
+		var target_slot := Router.lookup_name(sim.bodies,parts[1])
+		var hole_slot := Router.lookup_name(sim.bodies,parts[2])
+		if target_slot >= 0 and hole_slot >= 0 and target_slot != hole_slot:
+			pair = [sim.bodies[target_slot],sim.bodies[hole_slot]]
+	if sim.mode != "orbit" or pair.size() != 2 or Simulation._bh(pair[0]) or not Simulation._bh(pair[1]):
+		log_message("落入准备","用法：/落入 太阳 黑洞。也可先 /同框 太阳 黑洞，再输入 /落入。此操作修改双方速度，可撤销。")
+		return
+	if sim.collision_mode != "merge":
+		log_message("落入准备","当前碰撞/捕获已关闭，未修改速度。")
+		return
+	var target: Dictionary = pair[0]
+	var hole: Dictionary = pair[1]
+	var common_velocity: Array = []
+	for k in 3:
+		common_velocity.append(float(hole.v[k]) + (float(target.v[k])-float(hole.v[k])) * float(target.m)/(float(target.m)+float(hole.m)))
+	var edits: Array = []
+	for body: Dictionary in pair:
+		edits.append({"tool":"modify_property","arguments":{"uid":body.uid,"property":"velocity","value":common_velocity}})
+	var result := run_tool("apply_scene_edits",{"edits":edits},false)
+	if not result.ok:
+		show_result("apply_scene_edits",result)
+		return
+	log_message("落入准备","已把 %s 与 %s 设为相对静止，保留双方总动量，位置和质量未改。已移除原有相对轨道动能，并重建能量基线；这是你设定的新初态。%s此后由真实引力积分决定潮汐解体与视界捕获，不保证复杂多体场景必然全部吞入。/撤销 可恢复此次速度修改。" % [target.name,hole.name,"仍处于暂停，输入 /继续 开始。" if sim.paused else "仿真继续运行。"])
+
 # Read-only measurements, never predicted captures or decorative disc extents.
 func show_black_hole_status(label: String) -> void:
 	var holes: Array = []
@@ -900,6 +943,10 @@ func show_black_hole_status(label: String) -> void:
 		lines.append("距它最近的是%s：中心距 %s AU，约为捕获阈值的 %s 倍。"%[closest.name,solar_scalar(r),solar_scalar(r/limit)])
 		var tide := Simulation.tidal_radius_au(hole,closest)
 		if tide>rs: lines.append("该天体的估计潮汐解体半径 %s AU；进入可碎裂，不等于捕获。"%solar_scalar(tide))
+		var surface := Simulation.material_surface_au(hole,closest)
+		var gap := r-surface
+		if surface > 0.0 and gap > 0.0:
+			lines.append("双方真实外层还相隔 %s km；放大的盘面重叠不代表碰撞。/落入 %s %s 可修改速度，从当前位置相对静止释放；不移动天体，可撤销。" % [solar_scalar(gap*Router.AU_KM),closest.name,hole.name])
 	var captures := 0
 	var disruptions := 0
 	for e in sim.events:
@@ -1180,7 +1227,7 @@ func _on_encounter_hint_input(event: InputEvent) -> void:
 func refresh_chat_actions() -> void:
 	var arrival: bool = lab.startup_flight and lab.flight_start_us >= 0
 	var state: String = "%s|%s|%s|%s|%s|%s" % [sim.paused, ai.busy, not ai.endpoint.is_empty() and not ai.model.is_empty(), awaiting_key, undo_stack.is_empty(), arrival]
-	if solar_only: state += "|replay=%s|pair=%s" % [replay_source != null, lab.pair_mode]
+	if solar_only: state += "|replay=%s|pair=%s|infall=%s" % [replay_source != null, lab.pair_mode, not infall_pair().is_empty()]
 	if solar_only: state += "|%d|%s|%s|%d" % [lab.focus_id, lab.overview_composed, lab.earth_moon_composed, sim.topology_revision]
 	var lunar_hint: String = lab.lunar_view_hint() if solar_only else ""
 	state += "|moon=" + lunar_hint
@@ -1213,6 +1260,7 @@ func refresh_chat_actions() -> void:
 		add_chat_link("继续仿真" if sim.paused else "暂停仿真", "/继续" if sim.paused else "/暂停")
 		if solar_only:
 			add_chat_link("天体清单", "/天体")
+			if sim.paused and not infall_pair().is_empty(): add_chat_link("落入准备（改速度）", "/落入")
 			if not lunar_hint.is_empty(): add_chat_link("地月同框", "/地月")
 			if not sim.events.is_empty(): add_chat_link("碰撞时间线", "/碰撞时间线")
 		add_chat_link("距离曲线", "/图表 距离")
@@ -1235,7 +1283,7 @@ func _on_lunar_hint_input(event: InputEvent) -> void:
 			local_command("/地月")
 
 func _on_chat_action(command) -> void:
-	if awaiting_key or not command in ["/返回现场","/地月", "/碰撞时间线", "/继续", "/暂停", "/天体", "/图表 距离", "/数据", "/帮助", "/取消", "/撤销"]: return
+	if awaiting_key or not command in ["/返回现场","/地月", "/落入", "/碰撞时间线", "/继续", "/暂停", "/天体", "/图表 距离", "/数据", "/帮助", "/取消", "/撤销"]: return
 	local_command(command)
 	last_message_ms = Time.get_ticks_msec()
 
