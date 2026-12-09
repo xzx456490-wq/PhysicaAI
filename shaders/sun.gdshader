@@ -5,7 +5,10 @@ uniform sampler2D surface_map : source_color, filter_linear_mipmap_anisotropic, 
 uniform float visual_time = 0.0;
 varying vec3 surface_position;
 
+#include "res://shaders/illustrated_solid_depth.gdshaderinc"
+
 void vertex() {
+	POSITION = optical_solid_clip(MODELVIEW_MATRIX * vec4(VERTEX,1.0), MODELVIEW_MATRIX[3].z,PROJECTION_MATRIX);
 	surface_position = VERTEX;
 }
 

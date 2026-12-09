@@ -110,18 +110,14 @@ func run() -> void:
 	app.actions.meta_clicked.emit("/地月")
 	check("the expanded chat link also frames the pair",app.lab.earth_moon_composed)
 	end_flight("/聚焦 地球")
-	for block in ["draft","placement","replay","model","key"]:
+	for block in ["replay","model","key"]:
 		match block:
-			"draft": app.sandbox_draft = {"fixture":true}
-			"placement": app.placement_draft = {"fixture":true}
 			"replay": app.replay_source = app.sim
 			"model": app.ai.busy = true
 			"key": app.awaiting_key = true
 		app.refresh_chat_actions()
 		click_hint()
 		check("inactive composer does not redirect camera: " + block,not app.lab.earth_moon_composed and app.connection_hint.mouse_filter == Control.MOUSE_FILTER_IGNORE)
-		app.sandbox_draft.clear()
-		app.placement_draft.clear()
 		app.replay_source = null
 		app.ai.busy = false
 		app.awaiting_key = false

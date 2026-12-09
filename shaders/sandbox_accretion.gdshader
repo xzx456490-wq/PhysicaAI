@@ -4,7 +4,13 @@
 shader_type spatial;
 render_mode unshaded, cull_disabled, blend_add, depth_draw_never, shadows_disabled, fog_disabled;
 
+#include "res://shaders/schwarzschild_transfer.gdshaderinc"
+
+// Clip every emitting layer before blending. A near sheet cannot pull a
+// far sheet forward through an opaque photosphere.
+uniform sampler2D opaque_depth : hint_depth_texture, repeat_disable, filter_nearest;
 uniform sampler2D light_lut : filter_linear, repeat_disable;
+uniform float optical_depth_factor = 1.0;
 uniform float visual_time = 0.0;
 uniform float shadow_radius = 1.0;
 varying vec3 axis_n;
@@ -58,7 +64,7 @@ float orbit_radius(float b, float phi) {
 // opaque streams above/below it. Each is intersected on the LUT light ray,
 // not shifted in screen space. This is a thin, stratified emission model,
 // not a solution of a 3-D fluid flow.
-vec4 gas(vec3 dir, vec3 n, float r, float layer, bool indirect, bool direct_foreground, out float depth) {
+vec4 gas(vec3 dir, float lambda_shadow, float r, float layer, bool indirect, bool direct_foreground, out float depth) {
 	float px = clamp(fwidth(r), 0.0001, 0.22);
 	float inner = smoothstep(1.155 - px*0.22, 1.34 + px*0.22, r);
 	float rim = 1.0 - smoothstep(4.45, 7.15, r);
@@ -109,7 +115,7 @@ vec4 gas(vec3 dir, vec3 n, float r, float layer, bool indirect, bool direct_fore
 	float wing = abs(layer);
 	float tau = envelope*mix(1.04,0.405,wing)*(0.49+0.84*masking+0.65*ridge);
 	float alpha = 1.0-exp(-tau);
-	float boost = 1.0/(1.0-0.11*dot(cross(n,dir),vec3(0,0,1))/sqrt(rr));
+	float transfer = disk_bolometric_transfer(r,lambda_shadow);
 	float energy = 2.75*exp(-0.97*delta)+0.37*exp(-0.4*delta);
 	float channel = smoothstep(0.23,0.71,grain*0.63+masking*0.37);
 	float filament = (0.12+1.18*channel+1.80*ridge)*(0.39+0.86*masking);
@@ -125,7 +131,7 @@ vec4 gas(vec3 dir, vec3 n, float r, float layer, bool indirect, bool direct_fore
 	float near_energy = 0.043 + 0.38*trough + 0.19*ridge;
 	emission *= mix(1.0,near_energy,immersion);
 	source *= mix(vec3(1.0),mix(vec3(1.0,0.63,0.41),vec3(1.0,0.93,0.82),trough),immersion);
-	return vec4(source*energy*boost*boost*alpha*emission, alpha);
+	return vec4(source*energy*transfer*alpha*emission, alpha);
 }
 
 // At low incidence the direct image of the *foreground* is best evaluated
@@ -136,11 +142,14 @@ float grazing_fore(vec3 n) {
 	return 1.0-smoothstep(0.28,0.53,abs(n.z));
 }
 
-vec4 foreground(vec2 p, vec3 n, out float nearest) {
+vec4 foreground(vec2 p, vec3 n, float stop_z, out float nearest) {
 	float ratio = observer_ratio*mix(0.20,0.94,smoothstep(0.152,0.235,observer_ratio));
 	float dist = 1.0/max(ratio,0.002);
 	vec3 eye = vec3(0.0,0.0,dist);
 	vec3 path = vec3(p*apparent,-dist);
+	// Gas advances toward +atan(z,x), i.e. around the NEGATIVE plane normal.
+	// For the straight foreground proxy use L = position × photon direction.
+	float lambda_shadow = dot(-n,cross(eye,-normalize(path)));
 	float approach = dot(n,path);
 	float denom = (approach<0.0 ? -1.0 : 1.0)*max(abs(approach),0.00001);
 	float trans = 1.0;
@@ -156,8 +165,9 @@ vec4 foreground(vec2 p, vec3 n, out float nearest) {
 		float r = max(length(point),0.001);
 		vec3 dir = point/r;
 		float d = 0.0;
-		vec4 surface = gas(dir,n,r,layer,false,true,d);
+		vec4 surface = gas(dir,lambda_shadow,r,layer,false,true,d);
 		float visible = step(0.0005,t)*smoothstep(-0.08,0.08,dir.z);
+		visible *= step(stop_z, point.z);
 		light += surface.rgb*trans*visible;
 		trans *= 1.0 - surface.a*visible;
 		nearest = max(nearest,d*visible);
@@ -165,7 +175,7 @@ vec4 foreground(vec2 p, vec3 n, out float nearest) {
 	return vec4(light,1.0-trans);
 }
 
-vec4 disc(vec2 ray, vec3 n, float b, float face) {
+vec4 disc(vec2 ray, vec3 n, float b, float face, float stop_z) {
 	float nz = face*max(abs(n.z),0.042);
 	float ny = dot(n.xy,ray);
 	float phi = mod(atan(-nz,ny),PI);
@@ -180,6 +190,10 @@ vec4 disc(vec2 ray, vec3 n, float b, float face) {
 	float opt_ratio = observer_ratio*mix(0.20,0.94,smoothstep(0.152,0.235,observer_ratio));
 	float ray_tilt = atan(b*apparent*opt_ratio);
 	float impact = b*inversesqrt(1.0+(b*b-1.0)*opt_ratio*opt_ratio);
+	// L/E is conserved along a Schwarzschild ray, so even its bent/secondary
+	// disk crossings use the same axial impact rather than a local straight
+	// line to the camera. Face on, n.xy=0 and this longitudinal term vanishes.
+	float lambda_shadow = impact*dot(-n.xy,vec2(ray.y,-ray.x));
 	float grazing = 1.0-smoothstep(0.13,0.75,abs(n.z));
 	vec3 light = vec3(0.0);
 	float transmission = 1.0;
@@ -193,10 +207,11 @@ vec4 disc(vec2 ray, vec3 n, float b, float face) {
 			float layer = float(k)*sign(slope)*(indirect ? -1.0 : 1.0);
 			vec3 dir = vec3(ray*sin(angle),cos(angle));
 			float r = orbit_radius(impact,clamp(angle+ray_tilt,0.0,TAU));
-			vec4 surf = gas(dir,n,r,layer,indirect,false,near);
+			vec4 surf = gas(dir,lambda_shadow,r,layer,indirect,false,near);
 			float valid = step(0.0003,angle)*step(angle+ray_tilt,TAU);
 			float front = indirect ? 0.0 : smoothstep(-0.08,0.08,dir.z);
 			valid *= 1.0-grazing_fore(n)*front;
+			valid *= step(stop_z, r * dir.z);
 			// Emission behind the opaque horizon cannot leak through the
 			// silhouette just because a different sheet is in front of it.
 			valid *= mix(smoothstep(1.0,1.013,b),1.0,front);
@@ -218,16 +233,40 @@ void fragment() {
 	vec2 ray = p/b;
 	vec3 normal = normalize(axis_n);
 	float w = smoothstep(-0.042,0.042,normal.z);
+	// Reconstruct the actual nearest opaque depth along this pixel. Convert
+	// to a signed distance from the hole's image plane, in shadow radii.
+	float frame_depth = textureLod(opaque_depth, SCREEN_UV, 0.0).r;
+	vec4 vp = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, frame_depth, 1.0);
+	float front_z = vp.z / vp.w;
+	vec3 to_eye = normalize(VIEW);
+	vec3 center = (VIEW_MATRIX * MODEL_MATRIX[3]).xyz;
+	// The opaque buffer is in displayed camera depth. Map its stop back to
+	// the same uncompressed optical coordinates used by every LUT layer.
+	float stop_eye_z = optical_depth_factor < 1.0 ? center.z + (front_z-center.z)/optical_depth_factor : front_z;
+	float stop_z = frame_depth > 0.0 ? ((stop_eye_z - VERTEX.z) / max(0.000001, to_eye.z))
+		* dot(to_eye, normalize(-center)) / max(1e-20, world_radius) : -1e12;
+	// Our opaque sphere is the proxy for the lensed silhouette, not an
+	// intervening object. Keep curved paths when depth matches its own skin.
+	vec3 line = -to_eye;
+	vec3 q = center - line * dot(center, line);
+	float det = world_radius * world_radius - dot(q,q);
+	if (det >= 0.0) {
+		float sh_z = line.z * (dot(center,line) - sqrt(det));
+		if (optical_depth_factor < 1.0) { sh_z = mix(center.z,sh_z,optical_depth_factor); }
+		if (abs(front_z - sh_z) < max(world_radius * 0.007 * optical_depth_factor, abs(sh_z) * 0.000001)) {
+			stop_z = -1e12;
+		}
+	}
 	vec4 images;
 	if (w<=0.0) {
-		images = disc(ray,normal,b,-1.0);
+		images = disc(ray,normal,b,-1.0,stop_z);
 	} else if (w>=1.0) {
-		images = disc(ray,normal,b,1.0);
+		images = disc(ray,normal,b,1.0,stop_z);
 	} else {
-		images = mix(disc(ray,normal,b,-1.0),disc(ray,normal,b,1.0),w);
+		images = mix(disc(ray,normal,b,-1.0,stop_z),disc(ray,normal,b,1.0,stop_z),w);
 	}
 	float foremost = 0.0;
-	vec4 fore = foreground(p,normal,foremost)*grazing_fore(normal);
+	vec4 fore = foreground(p,normal,stop_z,foremost)*grazing_fore(normal);
 	images = vec4(fore.rgb+(1.0-fore.a)*images.rgb,max(images.a,foremost*grazing_fore(normal)));
 	float pix = clamp(fwidth(b),0.006,0.13);
 	float width = sqrt(0.009*0.009 + 0.42*pix*pix);
@@ -236,7 +275,7 @@ void fragment() {
 	// Radiance only. Source-dependent scatter is a camera operation, not a
 	// tint of the horizon or a glow around stars painted into this material.
 	vec3 light = images.rgb;
-	light += vec3(1.0,0.96,0.87)*thin_ring*(0.003+0.006*edge_on);
+	light += vec3(1.0,0.96,0.87)*thin_ring*(0.003+0.006*edge_on)*step(stop_z,0.0);
 	float dz = images.a*world_radius;
 	// A near-side disk crossing is in front of the opaque silhouette. Keep
 	// its soft tail on the nearer side of the shadow depth instead of
@@ -246,7 +285,9 @@ void fragment() {
 	}
 	dz = min(dz,length(VERTEX)*0.83);
 	light += vec3((hash2(FRAGCOORD.xy)-0.5)*0.007)*smoothstep(0.022,0.075,dot(light,vec3(0.2126,0.7152,0.0722)));
-	vec4 clip = PROJECTION_MATRIX * vec4(VERTEX + normalize(VIEW)*dz,1.0);
+	vec3 ordered = VERTEX + normalize(VIEW)*dz;
+	if (optical_depth_factor < 1.0) { ordered.z = mix(center.z,ordered.z,optical_depth_factor); }
+	vec4 clip = PROJECTION_MATRIX * vec4(ordered,1.0);
 	DEPTH = clamp(clip.z/clip.w,0.0,1.0);
 	ALBEDO = max(light,vec3(0.0));
 	ALPHA = (1.0-smoothstep(5.65,6.98,b));

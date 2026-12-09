@@ -99,6 +99,10 @@ static func validate(d) -> String:
 			seen[int(b.uid)] = true
 		if b.has("kind") and not b.kind in Simulation.KINDS:
 			return "天体类别无效"
+		# A moon may outlive its removed parent. Only the stable identifier, not
+		# current parent membership, is required; schema-1 archives may omit it.
+		if b.has("parent_uid") and (b.get("kind")!="moon" or not integer_in(b.parent_uid,0,MAX_SAVED_ID) or (b.has("uid") and int(b.uid)==int(b.parent_uid))):
+			return "卫星母体标识无效"
 		if b.has("physical_radius") and not Router.number(b.physical_radius, 0, 1e9):
 			return "物理半径无效"
 		# Simulator restore always derives the horizon from mass. Keeping the redundant
@@ -107,6 +111,30 @@ static func validate(d) -> String:
 			var derived := Simulation.schwarzschild_radius_au(b.m)
 			if absf(b.physical_radius - derived) > maxf(2e-17, 1e-8 * derived):
 				return "黑洞视界半径与质量不一致"
+	# Optional renderer metadata only; legacy saves without it are valid.
+	if d.has("encounter_scale_uids"):
+		if d.mode != "orbit" or not d.encounter_scale_uids is Array or d.encounter_scale_uids.size() > 64:
+			return "近遇显示尺度标识列表无效"
+		var locked := {}
+		for uid in d.encounter_scale_uids:
+			if not integer_in(uid,0,MAX_SAVED_ID) or locked.has(int(uid)) or not seen.has(int(uid)):
+				return "近遇显示尺度标识重复或不存在"
+			locked[int(uid)] = true
+	if d.has("surface_transits"):
+		if not d.surface_transits is Array or d.surface_transits.size()>1024: return "表面接触状态无效"
+		var by_uid:={}
+		for b in d.bodies:
+			if b.has("uid"): by_uid[int(b.uid)]=b
+		var active:={}
+		for pair in d.surface_transits:
+			if not pair is Array or pair.size()!=2 or not integer_in(pair[0],0,MAX_SAVED_ID) or not integer_in(pair[1],0,MAX_SAVED_ID): return "表面接触标识无效"
+			var tid:=int(pair[0]); var hid:=int(pair[1])
+			var key:="%d:%d"%[tid,hid]
+			if active.has(key) or not by_uid.has(tid) or not by_uid.has(hid): return "表面接触天体缺失或重复"
+			var target:Dictionary=by_uid[tid]; var hole:Dictionary=by_uid[hid]
+			if target.get("kind")=="black_hole" or hole.get("kind")!="black_hole" or float(target.get("physical_radius",0.0))<=0.0: return "表面接触类型错误"
+			if Simulation.distance64(target.p,hole.p)>Simulation.material_surface_au(target,hole)*(1.0+1e-9): return "表面接触与三维间距不符"
+			active[key]=true
 	var impact_error := validate_impacts(d)
 	if not impact_error.is_empty(): return impact_error
 	for key in ["chaos", "pendulum"]:
@@ -157,6 +185,46 @@ static func direction_ok(value) -> bool:
 static func impact_outputs(event: Dictionary) -> Array:
 	return event.get("fragment_uids", [event.survivor_uid]).map(func(id): return int(id))
 
+# Optional metadata only on a tidal record. Masses here are the progenitor
+# and the unmodified external source, NOT two merging masses.
+static func valid_tidal_event(e: Dictionary) -> bool:
+	if not e.has("cause"): return true # Schema-one saves predate the tidal model.
+	if e.cause=="display_disc_contact":return e.type=="merge" and e.has("measurement")
+	if e.cause != "tidal_disruption" or e.type != "fragment" or e.has("measurement"): return false
+	if not integer_in(e.get("source_uid"),0,MAX_SAVED_ID) or not e.get("source_name") is String or e.source_name.length()>100: return false
+	if int(e.source_uid) == int(e.removed_uid) or int(e.source_uid) in impact_outputs(e): return false
+	if not Router.number(e.get("source_mass_solar"),1e-300,1e15) or not Router.number(e.get("progenitor_radius_au"),0.0,1e9): return false
+	for key in ["tidal_radius_au","horizon_au","separation_au"]:
+		if not Router.number(e.get(key),0.0,1e120): return false
+	var expected_tide := float(e.progenitor_radius_au)*pow(float(e.source_mass_solar),1.0/3.0)/pow(float(e.mass_after),1.0/3.0)
+	var expected_horizon := Simulation.schwarzschild_radius_au(e.source_mass_solar)
+	return e.has("fragment_details") and e.fragment_details.size()==2 and expected_tide>expected_horizon and absf(e.tidal_radius_au-expected_tide)<=1e-7*expected_tide and absf(e.horizon_au-expected_horizon)<=1e-7*expected_horizon and e.separation_au>e.horizon_au and e.separation_au<=e.tidal_radius_au*(1.0+1e-7)
+
+static func valid_surface_transit(e:Dictionary) -> bool:
+	if not e.get("target_kind") in Simulation.KINDS or e.target_kind=="black_hole": return false
+	var cause:="stellar_envelope_contact" if e.target_kind=="star" else "material_surface_contact"
+	if e.get("cause")!=cause or not integer_in(e.get("removed_uid"),-1,-1) or e.get("removed")!="": return false
+	for key in ["survivor_uid","target_uid","source_uid","hole_uid"]:
+		if not integer_in(e.get(key),0,MAX_SAVED_ID): return false
+	if int(e.target_uid)!=int(e.survivor_uid) or int(e.hole_uid)!=int(e.source_uid) or int(e.target_uid)==int(e.hole_uid): return false
+	if e.target_kind=="star" and (not integer_in(e.get("star_uid"),0,MAX_SAVED_ID) or int(e.star_uid)!=int(e.target_uid)): return false
+	if not e.get("survivor") is String or e.survivor.length()>100 or not e.get("source_name") is String or e.source_name.length()>100: return false
+	if not Router.vector_ok(e.get("position"),1e9) or not Router.vector_ok(e.get("contact_position"),2e9) or not direction_ok(e.get("contact_normal")): return false
+	for key in ["measurement","fragment_uids","fragment_details","parent_event_ids","generation"]:
+		if e.has(key): return false
+	if not Router.number(e.get("source_mass_solar"),1e-300,1e15) or not Router.number(e.get("target_radius_au"),0,1e9) or e.target_radius_au<=0.0: return false
+	if not Router.number(e.get("separation_au"),0,2e9) or not Router.number(e.get("horizon_au"),0,1e9): return false
+	var rs:=Simulation.schwarzschild_radius_au(e.source_mass_solar)
+	var surface:=float(e.target_radius_au)+rs
+	var rt:=float(e.target_radius_au)*pow(float(e.source_mass_solar),1./3.)/pow(float(e.mass_after),1./3.)
+	if rt>=surface or e.separation_au<rt*(1.-1e-7) or e.separation_au<=rs or e.separation_au>surface*(1.+1e-7): return false
+	if absf(e.horizon_au-rs)>maxf(1e-300,rs*1e-8): return false
+	if Simulation.CollisionTimeline.norm2(e.contact_normal)<0.99: return false
+	for axis in 3:
+		var expected:=float(e.position[axis])+float(e.target_radius_au)*float(e.contact_normal[axis])
+		if absf(expected-float(e.contact_position[axis]))>maxf(1e-15,5e-15*maxf(absf(expected),absf(float(e.position[axis])))): return false
+	return true
+
 static func validate_impacts(d: Dictionary) -> String:
 	var saved_events = d.get("events", [])
 	if not saved_events is Array or saved_events.size() > Simulation.EVENT_LIMIT:
@@ -166,7 +234,7 @@ static func validate_impacts(d: Dictionary) -> String:
 	var first_event := 0
 	var prior_time := -1.0
 	for e in saved_events:
-		if not e is Dictionary or not e.get("type") in ["merge", "capture", "fragment"] or not Router.number(e.get("time"), 0, d.time + 1e-10) or not Router.number(e.get("mass_after"), 1e-300, 1e15):
+		if not e is Dictionary or not e.get("type") in ["merge", "capture", "fragment","surface_transit"] or not Router.number(e.get("time"), 0, d.time + 1e-10) or not Router.number(e.get("mass_after"), 1e-300, 1e15):
 			return "碰撞事件数据无效"
 		if not integer_in(e.get("event_id"), 1, MAX_SAVED_ID) or int(e.event_id) <= last_event or float(e.time) + 1e-10 < prior_time:
 			return "碰撞事件序号或时间顺序无效"
@@ -174,6 +242,10 @@ static func validate_impacts(d: Dictionary) -> String:
 		last_event = eid
 		prior_time = float(e.time)
 		if first_event == 0: first_event = eid
+		if e.type=="surface_transit":
+			# No object is removed or created. A transit cannot be a merger/fragment parent.
+			if not valid_surface_transit(e): return "物质表面接触事件无效"
+			continue
 		for key in ["survivor_uid", "removed_uid"]:
 			if not integer_in(e.get(key), 0, MAX_SAVED_ID): return "碰撞事件标识无效"
 		if int(e.survivor_uid) == int(e.removed_uid): return "同一天体不能同时保留和移除"
@@ -243,6 +315,7 @@ static func validate_impacts(d: Dictionary) -> String:
 					all_generations_known = false
 			if (not e.parent_event_ids.is_empty() and int(e.generation) == 0) or int(e.generation) <= max_parent_generation or (all_generations_known and int(e.generation) != max_parent_generation + 1):
 				return "碰撞谱系的代数与父事件不一致"
+		if not valid_tidal_event(e): return "潮汐事件的来源、质量或边界不一致"
 		if not Simulation.CollisionTimeline.measurement_ok(e): return "碰撞实测的质量、轨道量或参考天体无效"
 		retained[eid] = e
 	var next_event: int = int(d.get("next_event", 1))
@@ -277,14 +350,16 @@ static func report(sim, directory: String, audit: Array) -> Dictionary:
 		content += "- 总机械能：%.12f\n- 能量比较基线时刻：%.6f\n- 相对基线变化：%.9f\n" % [sim.energy(), sim.baseline_time, statistics.relative_energy_change]
 	else:
 		content += "- Lorenz系统没有机械能定义，图表显示 x(t)；速度字段表示三维状态导数的欧氏范数，不是SI物体速度。\n"
-	content += "\n## 方法与局限\n\n太阳系采用牛顿 N 体引力、极小 Plummer 软化（ε=1e-9 AU）及局部自适应 Velocity Verlet；子步长≤0.002 年，极端近遇超预算暂停。普通天体按物理球面检测接触。低能碰撞用非弹性吸积近似。撞击动能按入射方向估计耦合比例（掠射少、正撞多）；耦合能超过等体积均匀球引力结合能的两倍，才考虑以最多30%超额能量驱动碎片相对运动。碎裂通常是3块；容量受限时可能只有2块，强撞击在有空间时最多6块。若碎片无法在不与第三天体接触的情况下排布，则退回吸积并记录。残片继续参与引力与下一次碰撞，事件记录其父ID和代数。模型守恒质量和线动量，不解材料、冲击波、自旋、气体、热辐射或潮汐；画面闪光不代表辐射测量。黑洞采用牛顿外场和基于史瓦西半径的中心捕获，不模拟广义相对论。合并可导致机械能跳变。夸大显示的球体不会提前触碰。三体独立实验使用 ε=0.0001 的约化单位。\n\n双摆为等长等质量无摩擦点质量模型；Lorenz和双摆采用RK4，子步长≤0.002。双轨迹初值差默认1e-5（Lorenz x / 双摆第一角，角度单位弧度）。混沌长时间轨迹不作为精确预测。\n\n刚体采用Godot 3D求解器，120Hz；包括球和立方体接触/摩擦/弹性。能量含解析惯量的转动项，接触耗散和离散求解误差均可改变能量。SI地面基准y=0。\n\n图表/CSV保留最近1800条样本；采样每0.1仿真时间，参数/对象编辑会清空样本并重设能量基线。导入存档恢复动力学状态，但不承诺重建接触缓存或逐位相同回放。\n\n本报告由软件根据实际状态生成，无大模型编造数值；未运行的验证不能由本报告推断通过。\n\n## 当前统计 JSON\n\n```json\n" + JSON.stringify(statistics, "  ") + "\n```\n\n## 最近工具执行审计\n\n```json\n" + JSON.stringify(audit.slice(maxi(0, audit.size() - 30)), "  ") + "\n```\n"
+	content += "\n## 方法与局限\n\n太阳系采用牛顿 N 体引力、极小 Plummer 软化（ε=1e-9 AU）及局部自适应 Velocity Verlet；子步长≤0.002 年，极端近遇超预算暂停。普通天体按物理球面检测接触。普通实体一旦真接触即完全非弹性合并，不生成碰撞碎片；位置为质心，线动量与质量守恒，采用等体积合并半径。合并体仍参与引力，之后若真实接触其他天体会产生下一次合并。动能及近似耦合量仅作为测量记录，不驱动碎裂。旧存档的碎裂记录和原有天体可读，但不会重播效果。系统不解材料、冲击波、自旋、气体、热辐射或流体动力学；画面闪光不代表辐射测量。黑洞采用牛顿外场；碰到黑色球体（按绘制半径，上限 0.40 世界单位）即捕获合并，不模拟广义相对论。视界外的有限半径对象可在 R×(M黑洞/m)^(1/3) 内发生近似潮汐解体。两个等质量、初速继承的质量团继续参与引力计算；只有质量团随后碰到黑球才计作捕获。不解材料强度、部分解体或具体吸积率。合并可导致机械能跳变。夸大显示的黑球就是捕获边界，碰到即吞噬；亮盘是示意，不是边界。三体独立实验使用 ε=0.0001 的约化单位。\n\n双摆为等长等质量无摩擦点质量模型；Lorenz和双摆采用RK4，子步长≤0.002。双轨迹初值差默认1e-5（Lorenz x / 双摆第一角，角度单位弧度）。混沌长时间轨迹不作为精确预测。\n\n刚体采用Godot 3D求解器，120Hz；包括球和立方体接触/摩擦/弹性。能量含解析惯量的转动项，接触耗散和离散求解误差均可改变能量。SI地面基准y=0。\n\n图表/CSV保留最近1800条样本；采样每0.1仿真时间，参数/对象编辑会清空样本并重设能量基线。导入存档恢复动力学状态，但不承诺重建接触缓存或逐位相同回放。\n\n本报告由软件根据实际状态生成，无大模型编造数值；未运行的验证不能由本报告推断通过。\n\n## 当前统计 JSON\n\n```json\n" + JSON.stringify(statistics, "  ") + "\n```\n\n## 最近工具执行审计\n\n```json\n" + JSON.stringify(audit.slice(maxi(0, audit.size() - 30)), "  ") + "\n```\n"
 	if sim.mode == "orbit" and not sim.events.is_empty():
-		var rows := "\n## 最近的碰撞与碎裂\n\n父事件指向参与天体最近一次撞击；列表较旧的父事件可能已滚出保存窗口。\n\n"
+		var rows := "\n## 最近的接触、潮汐与捕获\n\n父事件指向参与天体最近一次撞击；列表较旧的父事件可能已滚出保存窗口。\n\n"
 		rows += "|事件 ID|仿真时刻（年）|结果|父事件 ID|代数|真实残片数|\n|---|---|---|---|---|---|\n"
 		for event in sim.events.slice(maxi(0, sim.events.size() - 16)):
 			var parents := PackedStringArray()
 			for id in event.get("parent_event_ids", []): parents.append(str(int(id)))
-			var label: String = {"merge": "吸积合并", "fragment": "碎裂", "capture": "黑洞捕获"}.get(event.type, "其他")
+			var label: String = {"merge": "吸积合并", "fragment": "碎裂（旧记录）", "capture": "黑洞捕获","surface_transit":"物质表面接触（未吞入）"}.get(event.type, "其他")
+			if event.get("cause")=="display_disc_contact": label="显示圆盘贴合合并"
+			if event.get("cause")=="tidal_disruption": label="潮汐解体（非吞并）"
 			if event.has("fragment_suppressed"): label += "（排布受限）"
 			rows += "|%d|%.9f|%s|%s|%s|%d|\n" % [event.event_id, event.time, label, ", ".join(parents) if not parents.is_empty() else "—", str(int(event.generation)) if event.has("generation") else "—", event.get("fragment_uids", []).size()]
 		content += rows

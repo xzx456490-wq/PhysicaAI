@@ -145,6 +145,74 @@
         8192,
         4096
       ]
+    },
+    {
+      "file": "mercury.jpg",
+      "sha256": "5a5c80607f643496bac9a631e71957def35ed788895f18b678ac849c2b38e48a",
+      "bytes": 872555,
+      "dimensions": [
+        2048,
+        1024
+      ],
+      "source": "https://www.solarsystemscope.com/textures/download/2k_mercury.jpg",
+      "source_dimensions": [
+        2048,
+        1024
+      ],
+      "body": "Mercury",
+      "channel": "rocky surface appearance",
+      "adaptation": "Unmodified author JPEG"
+    },
+    {
+      "file": "venus_atmosphere.jpg",
+      "sha256": "225012ad4911730605c4e189ca2a3bf674fce50cc48aab4102b936b47d6991ac",
+      "bytes": 229696,
+      "dimensions": [
+        2048,
+        1024
+      ],
+      "source": "https://www.solarsystemscope.com/textures/download/2k_venus_atmosphere.jpg",
+      "source_dimensions": [
+        2048,
+        1024
+      ],
+      "body": "Venus",
+      "channel": "opaque cloud-top appearance, NOT radar surface",
+      "adaptation": "Unmodified author JPEG"
+    },
+    {
+      "file": "uranus.jpg",
+      "sha256": "d15239d46f82d3ea13d2b260b5b29b2a382f42f2916dae0694d0387b1204a09d",
+      "bytes": 77751,
+      "dimensions": [
+        2048,
+        1024
+      ],
+      "source": "https://www.solarsystemscope.com/textures/download/2k_uranus.jpg",
+      "source_dimensions": [
+        2048,
+        1024
+      ],
+      "body": "Uranus",
+      "channel": "upper atmosphere",
+      "adaptation": "Unmodified author JPEG"
+    },
+    {
+      "file": "neptune.jpg",
+      "sha256": "cb42ea82709741d28b0af44d8b283cbc6dbd0c521a7f0e1e1e010ade00977df6",
+      "bytes": 241580,
+      "dimensions": [
+        2048,
+        1024
+      ],
+      "source": "https://www.solarsystemscope.com/textures/download/2k_neptune.jpg",
+      "source_dimensions": [
+        2048,
+        1024
+      ],
+      "body": "Neptune",
+      "channel": "upper atmosphere",
+      "adaptation": "Unmodified author JPEG"
     }
   ],
   "godot_import": {
@@ -156,5 +224,49 @@
       "ASTC"
     ]
   },
-  "max_texture_dimension": 4096
+  "max_texture_dimension": 4096,
+  "bundled_lunar_derivatives": [
+    {
+      "file": "moon_badge_lroc.jpg",
+      "sha256": "27f5de7c5810a5471363083fa03900d30f958cd57281dd3411358ceea847add9",
+      "bytes": 27692,
+      "dimensions": [
+        384,
+        192
+      ],
+      "creator": "NASA's Scientific Visualization Studio",
+      "source_page": "https://svs.gsfc.nasa.gov/4720/",
+      "source_file": "lroc_color_poles_1k.jpg",
+      "adaptation": "legacy illustration auxiliary map; local 384 x 192 derivative, no overview badge enabled",
+      "terms_url": "https://www.nasa.gov/nasa-brand-center/images-and-media/"
+    },
+    {
+      "file": "moon_surface_lroc.webp",
+      "sha256": "1ed383b8187269e70199009a254fcc4bd56723cc6e0857c4808917978a2102d8",
+      "bytes": 231418,
+      "dimensions": [
+        2048,
+        1024
+      ],
+      "creator": "NASA's Scientific Visualization Studio",
+      "source_page": "https://svs.gsfc.nasa.gov/4720/",
+      "source_file": "lroc_color_2k.jpg",
+      "adaptation": "LROC color, local WebP encoding",
+      "terms_url": "https://www.nasa.gov/nasa-brand-center/images-and-media/"
+    },
+    {
+      "file": "moon_surface_lola.jpg",
+      "sha256": "6d93f887e7d8bedfe35ab89ba785e5e3ca12381bd092a5e6abe2c707dda8bb98",
+      "bytes": 111552,
+      "dimensions": [
+        1024,
+        512
+      ],
+      "creator": "NASA's Scientific Visualization Studio",
+      "source_page": "https://svs.gsfc.nasa.gov/4720/",
+      "source_file": "ldem_3_8bit.jpg",
+      "adaptation": "LOLA relative relief, source JPEG",
+      "terms_url": "https://www.nasa.gov/nasa-brand-center/images-and-media/"
+    }
+  ]
 }

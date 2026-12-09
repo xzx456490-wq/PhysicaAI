@@ -1,11 +1,19 @@
 extends RefCounted
 ## GPU视觉层：纹理、辐射/散射、云层、日冕、星环。只读取计算层位置。
 const PlanetShader = preload("res://shaders/planet.gdshader")
+# Non-Earth bodies have no samplers for terrestrial cities, oceans, relief or clouds.
+const CatalogPlanetShader = preload("res://shaders/catalog_planet.gdshader")
+const PLANET_MAPS := {
+	"水星": "mercury.jpg", "金星": "venus_atmosphere.jpg", "地球": "earth_day.jpg",
+	"火星": "mars.jpg", "木星": "jupiter.jpg", "土星": "saturn.jpg",
+	"天王星": "uranus.jpg", "海王星": "neptune.jpg",
+}
 const SunShader = preload("res://shaders/sun.gdshader")
 const CoronaShader = preload("res://shaders/corona.gdshader")
 const AtmosphereShader = preload("res://shaders/atmosphere.gdshader")
 const CloudShader = preload("res://shaders/clouds.gdshader")
 const RingShader = preload("res://shaders/rings.gdshader")
+const LunarSurface = preload("res://shaders/lunar_surface.gdshader")
 const SandboxSurface = preload("res://shaders/sandbox_surface.gdshader")
 const SandboxDebris = preload("res://shaders/sandbox_debris.gdshader")
 const SandboxAccretion = preload("res://shaders/sandbox_accretion.gdshader")
@@ -107,17 +115,21 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 	else:
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var planet = ShaderMaterial.new()
-		planet.shader = PlanetShader
 		var surface_name := name
-		var file: String = {"地球": "earth_day.jpg", "火星": "mars.jpg", "木星": "jupiter.jpg", "土星": "saturn.jpg"}.get(surface_name, "")
+		var file: String = PLANET_MAPS.get(surface_name, "") if kind == "planet" else ""
 		if file != "":
+			planet.shader = PlanetShader if surface_name == "地球" else CatalogPlanetShader
 			planet.set_shader_parameter("day_map", texture(file))
+		elif surface_name == "月球" and kind == "moon":
+			planet.shader = LunarSurface
+			planet.set_shader_parameter("albedo_map", texture("moon_surface_lroc.webp"))
+			planet.set_shader_parameter("height_map", texture("moon_surface_lola.jpg"))
 		else:
 			planet.shader = SandboxSurface
-			var profile: int = {"金星":1, "天王星":2, "海王星":3, "月球":4}.get(surface_name, 4 if kind == "moon" else 0)
+			var profile := 4 if kind == "moon" else 0
 			planet.set_shader_parameter("surface_type", profile)
 			planet.set_shader_parameter("seed", 0.01 * float(absi(name.hash()) % 551))
-		if surface_name == "地球":
+		if kind == "planet" and surface_name == "地球":
 			planet.set_shader_parameter("earth", true)
 			planet.set_shader_parameter("night_map", texture("earth_night.jpg"))
 			planet.set_shader_parameter("normal_map", texture("earth_normal.png"))
@@ -135,9 +147,9 @@ func make_body(name: String, radius: float, star: bool = false, variant: int = 0
 			node.add_child(cloud)
 			materials.append(c)
 			add_atmosphere(node, radius, Vector3(0.082, 0.36, 1.0))
-		elif surface_name == "火星":
+		elif kind == "planet" and surface_name == "火星":
 			add_atmosphere(node, radius, Vector3(0.9, 0.32, 0.12), 0.20)
-		elif surface_name == "土星":
+		elif kind == "planet" and surface_name == "土星":
 			var rings = MeshInstance3D.new()
 			rings.mesh = ring_mesh(radius * 1.28, radius * 2.35)
 			var r = ShaderMaterial.new()
@@ -347,7 +359,7 @@ func add_atmosphere(parent: Node3D, radius: float, color: Vector3, strength: flo
 
 # Direction used for the atmospheric terminator uses the closest luminous body,
 # not a hard-coded name or array slot. A starless world has no direct illumination.
-func sun_direction(node: Node3D) -> Vector3:
+func _nearest_star_offset(node: Node3D) -> Vector3:
 	var best := INF
 	var direction := Vector3.ZERO
 	for star in star_nodes:
@@ -355,8 +367,11 @@ func sun_direction(node: Node3D) -> Vector3:
 		var d := offset.length_squared()
 		if d > 1e-15 and d < best:
 			best = d
-			direction = offset.normalized()
+			direction = offset
 	return direction
+
+func sun_direction(node: Node3D) -> Vector3:
+	return _nearest_star_offset(node).normalized()
 
 func update(time: float) -> void:
 	for debris in debris_nodes:
@@ -365,7 +380,7 @@ func update(time: float) -> void:
 			var elapsed: float = maxf(0.0,time-float(debris.hot_since))
 			debris.material.set_shader_parameter("heat",0.95*exp(-0.76*elapsed)*(1.0-smoothstep(2.5,5.0,elapsed)))
 	for m in materials:
-		if m.shader != RingShader:
+		if m.shader != RingShader and m.shader != LunarSurface:
 			m.set_shader_parameter("visual_time", time)
 	for star in star_nodes:
 		if star.has_meta("fill_star"):
@@ -373,7 +388,13 @@ func update(time: float) -> void:
 	for item in cloud_materials:
 		item.material.set_shader_parameter("sun_direction", sun_direction(item.node))
 	for item in planet_materials:
-		item.material.set_shader_parameter("sun_direction", sun_direction(item.node))
+		var to_light := _nearest_star_offset(item.node)
+		item.material.set_shader_parameter("sun_direction", to_light.normalized())
+		if item.material.shader == CatalogPlanetShader:
+			# Camera-like exposure to read a resolved portrait at wide distances;
+			# no additional lights, night emission, new color or physics changes.
+			var gain := clampf(to_light.length() / 12.0, 0.12, 10.0) if to_light.length_squared()>0.0 else 1.0
+			item.material.set_shader_parameter("portrait_gain", gain)
 	for item in atmosphere_materials:
 		item.material.set_shader_parameter("center", item.node.global_position)
 		item.material.set_shader_parameter("sun_direction", sun_direction(item.node))

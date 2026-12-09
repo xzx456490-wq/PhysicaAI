@@ -1,4 +1,5 @@
 extends SceneTree
+const ReferencePoints = preload("res://tests/solar_reference_points.gd")
 ## Measure the real transformed meshes, not the renderer's safety calculation.
 const S = preload("res://scripts/simulation.gd")
 const WORLD_PER_AU := 5.0
@@ -38,8 +39,8 @@ func measure() -> Dictionary:
 		var d := n.global_position.distance_to(sun.global_position)
 		var gap := d-rs-shell(n,n.global_position)
 		if gap < min_gap: min_gap = gap; closest = label
-		max_drift = maxf(max_drift, n.global_position.distance_to(S.vector(app.sim.bodies[i].p)*WORLD_PER_AU))
-	max_drift = maxf(max_drift, sun.global_position.distance_to(S.vector(app.sim.bodies[body_id("太阳")].p)*WORLD_PER_AU))
+		max_drift = maxf(max_drift, ReferencePoints.world_center_error(app.lab,n.global_position,app.sim.bodies[i].p))
+	max_drift = maxf(max_drift, ReferencePoints.world_center_error(app.lab,sun.global_position,app.sim.bodies[body_id("太阳")].p))
 	return {"gap_world":min_gap,"closest":closest,"sun_radius":rs,"position_drift":max_drift}
 
 # Project along the centre-to-centre screen direction; for this distant

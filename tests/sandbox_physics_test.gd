@@ -55,14 +55,14 @@ func _initialize() -> void:
 	for b in sim.bodies:
 		mt += b.m
 		for k in 3: momentum[k] += b.m * b.v[k]
-	ck("high-energy collision ejects 3 individually integrated gravitating fragments", sim.bodies.size()==3 and sim.events.size()==1 and sim.events[0].type=="fragment" and sim.events[0].fragment_uids.size()==3 and sim.step_issue.is_empty(), sim.events)
-	ck("disruption conserves mass and vector momentum", absf(mt-4e-6)<1e-17 and Sim.distance64(momentum,[13e-6,0.0,0.0])<1e-15, momentum)
-	ck("fragment state and history reload", Store.validate(sim.snapshot()).is_empty(), Store.validate(sim.snapshot()))
+	ck("high-energy contact resolves to one gravitating remnant and no ejecta", sim.bodies.size()==1 and sim.events.size()==1 and sim.events[0].type=="merge" and not sim.events[0].has("fragment_uids") and sim.step_issue.is_empty(), sim.events)
+	ck("high-speed merge conserves mass and vector momentum", absf(mt-4e-6)<1e-17 and Sim.distance64(momentum,[13e-6,0.0,0.0])<1e-15, momentum)
+	ck("merged state and history reload", Store.validate(sim.snapshot()).is_empty(), Store.validate(sim.snapshot()))
 	sim.reset("orbit")
 	sim.bodies = [entity(100,"微体 A",1e-15,0,0,0.005),entity(101,"微体 B",1e-15,-0.0006,1,0.005)]
 	sim.bodies[1].p[1] = 0.009995
 	sim.step(0.0012)
-	ck("swept grazing impact detected even with both straight-line endpoints outside", sim.events.size()==1 and sim.events[0].time>0.0 and sim.events[0].time<0.0012 and sim.events[0].type=="fragment", sim.events)
+	ck("swept grazing impact detected even with both straight-line endpoints outside", sim.events.size()==1 and sim.events[0].time>0.0 and sim.events[0].time<0.0012 and sim.events[0].type=="merge", sim.events)
 	sim.reset("orbit")
 	sim.bodies = [entity(0,"小 A",2e-16,0,2,0.001),entity(1,"小 B",2e-16,0.0005,0,0.001)]
 	for id in range(2,64):
@@ -70,10 +70,19 @@ func _initialize() -> void:
 	# Mimic IDs issued by the live spawn router.
 	for id in range(10,64): sim.allocate_uid()
 	sim.step(1e-10)
-	ck("at 64 bodies, break-up keeps two gravitating remnants within capacity", sim.bodies.size()==64 and sim.events.size()==1 and sim.events[0].fragment_uids.size()==2 and Store.validate(sim.snapshot()).is_empty())
+	ck("at 64 bodies, a contact frees exactly one slot", sim.bodies.size()==63 and sim.events.size()==1 and sim.events[0].type=="merge" and not sim.events[0].has("fragment_details") and Store.validate(sim.snapshot()).is_empty())
 	var snapshot_before := sim.snapshot()
 	sim.step(NAN)
 	ck("invalid dt pauses without moving bodies or advancing time", sim.paused and not sim.step_issue.is_empty() and sim.time==snapshot_before.time and sim.bodies==snapshot_before.bodies)
+	sim.reset("orbit")
+	# Same image-plane centre, real surfaces separated along the line of sight.
+	var au_km := 149597870.7
+	var earth := entity(7,"地球",3.00349e-6,0.0,0.0,6371.0084/au_km)
+	var mercury := entity(8,"水星",1.6601e-7,0.0,0.0,2439.7/au_km)
+	mercury.p[2] = (59000.0+6371.0084+2439.7)/au_km
+	sim.bodies = [earth,mercury]
+	sim.step(1e-8)
+	ck("Earth/Mercury projected overlap with real 59000 km gap produces no contact",sim.events.is_empty() and sim.bodies.size()==2)
 	sim.reset("orbit")
 	var small_mass := 1e-16
 	var small_rs := Sim.schwarzschild_radius_au(small_mass)
@@ -92,20 +101,12 @@ func _initialize() -> void:
 	var first: Dictionary = events_copy[0] if events_copy.size() > 0 else {}
 	var second: Dictionary = events_copy[1] if events_copy.size() > 1 else {}
 	ck("physical demo reproduces two separated impacts at 120 Hz/0.1× with no scripted trigger",
-		events_copy.size() == 2 and first.get("type") == "fragment" and second.get("type") == "fragment" and first.time > 0.05 and second.time - first.time > 0.1 and second.time < 0.26,
+		events_copy.size() == 2 and first.get("type") == "merge" and second.get("type") == "merge" and first.time > 0.05 and second.time - first.time > 0.1 and second.time < 0.26,
 		events_copy.map(func(e): return [e.time,e.type,e.generation,e.parent_event_ids]))
-	ck("second real collision hits original C with a first-generation fragment",
-		second.get("removed_uid") == 2 and second.get("survivor_uid") in first.get("fragment_uids",[]) and second.get("generation") == 1 and second.get("parent_event_ids") == [1])
-	var emitted: Array = first.get("fragment_details", [])
-	var valid_birth := emitted.size() == 3
-	for i in emitted.size():
-		var a: Dictionary = emitted[i]
-		valid_birth = valid_birth and a.radius_au > 0.0 and a.mass_solar > 0.0
-		for j in range(i + 1, emitted.size()):
-			var b: Dictionary = emitted[j]
-			valid_birth = valid_birth and Sim.distance64(a.position_au,b.position_au) > a.radius_au + b.radius_au
-	ck("actual event birth positions do not overlap and every radius is positive",valid_birth)
-	ck("oblique impact derives incidence and coupled energy from contact vectors",first.get("incidence",0.0) > 0.85 and first.get("incidence",1.0) < 0.99 and first.coupled_energy < first.impact_energy)
+	ck("second real collision hits original C with the moving A+B remnant",
+		second.get("removed_uid") == 2 and second.get("survivor_uid") == first.get("survivor_uid") and second.get("generation") == 1 and second.get("parent_event_ids") == [1])
+	ck("two contacts leave exactly one remnant and no ejecta",sim.bodies.size() == 1 and not first.has("fragment_details") and not second.has("fragment_uids"))
+	ck("oblique impact derives incidence and coupled energy from contact vectors",first.get("incidence",0.0) > 0.85 and first.get("incidence",1.0) < 0.99 and first.get("coupled_energy",0.0) < first.get("impact_energy",0.0))
 	var chain_mass := 0.0
 	var chain_momentum := [0.0,0.0,0.0]
 	for b in sim.bodies:
@@ -118,7 +119,7 @@ func _initialize() -> void:
 	var saved_ok := Store.write_json(path2,sim.snapshot()) == OK
 	var saved := Store.read_experiment(path2)
 	if saved.ok: tmp.restore(saved.data)
-	ck("disk reload preserves chained event provenance and live fragment state",
+	ck("disk reload preserves chained event provenance and live remnant state",
 		saved_ok and saved.ok and tmp.events.size()==2 and tmp.events[-1].parent_event_ids == [1] and tmp.bodies[-1].last_impact_id == 2,
 		saved.get("error",""))
 	if FileAccess.file_exists(path2): DirAccess.remove_absolute(ProjectSettings.globalize_path(path2))
@@ -135,14 +136,17 @@ func _initialize() -> void:
 	sim.reset("orbit")
 	sim.bodies = [entity(0,"高能 A",1e-7,-0.01,75.0,0.001),entity(1,"高能 B",1e-7,0.01,-75.0,0.001)]
 	sim.step(0.0002)
-	ck("extreme head-on collision makes six real gravitating fragments within the cap",sim.events.size()==1 and sim.bodies.size()==6 and sim.events[0].fragment_details.size()==6)
+	ck("extreme head-on contact still produces exactly one merge and no ejecta",sim.events.size()==1 and sim.bodies.size()==1 and sim.events[0].type=="merge" and not sim.events[0].has("fragment_details"))
 	sim.reset("orbit")
 	var rs := Sim.schwarzschild_radius_au(1e4)
-	sim.bodies = [entity(11,"BH",1e4,0,0,rs,"black_hole"),entity(12,"P",1e-9,2*rs,-100.0,0.1)]
+	# The old 2*Rs probe sat deep inside the 0.08 AU black ball (draw 0.2):
+	# under the 2026-12-09 rule its premise is inverted, so the probe now
+	# starts just outside the ball instead.
+	sim.bodies = [entity(11,"BH",1e4,0,0,rs,"black_hole"),entity(12,"P",1e-9,0.081,-100.0,0.0)]
 	sim.step(1e-12)
-	ck("oversized partner/mesh does not falsely trigger BH capture", sim.bodies.size()==2 and sim.events.is_empty(), rs)
-	sim.step(3e-8)
-	ck("falling center crosses horizon, BH remains and grows", sim.step_issue.is_empty() and sim.bodies.size()==1 and sim.bodies[0].uid==11 and sim.events.size()==1 and sim.events[0].type=="capture" and sim.bodies[0].physical_radius == Sim.schwarzschild_radius_au(sim.bodies[0].m), sim.events)
+	ck("point probe just outside the black ball does not falsely trigger BH capture", sim.bodies.size()==2 and sim.events.is_empty(), rs)
+	sim.step(3e-5)
+	ck("falling centre touches the black ball, BH remains and grows", sim.step_issue.is_empty() and sim.bodies.size()==1 and sim.bodies[0].uid==11 and sim.events.size()==1 and sim.events[0].type=="capture" and sim.bodies[0].physical_radius == Sim.schwarzschild_radius_au(sim.bodies[0].m), sim.events)
 	sim.reset("orbit")
 	sim.bodies = [entity(0,"A",1.0,0,0,1e-6,"star"),entity(1,"B",2.0,2,0,1e-6,"star"),entity(2,"P",1e-12,1,0,1e-6)]
 	var accel: Array = sim.accelerations()

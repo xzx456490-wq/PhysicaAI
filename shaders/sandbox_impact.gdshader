@@ -11,9 +11,9 @@ void vertex(){
 void fragment(){
 	vec2 p=UV*2.-1.;
 	float r2=dot(p,p);
-	float peak=exp(-15.*travel);
+	float peak=exp(-4.5*travel);
 	float core=exp(-r2/(0.009+0.016*peak));
 	float halo=exp(-r2/0.065)*0.12;
 	ALBEDO=mix(vec3(2.7,1.02,0.36),vec3(4.0,3.3,2.2),peak);
-	ALPHA=intensity*peak*(core*0.78+halo)*(1.-smoothstep(0.42,0.72,travel));
+	ALPHA=intensity*peak*(core*0.78+halo)*(1.-smoothstep(0.25,1.,travel));
 }

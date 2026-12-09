@@ -42,18 +42,16 @@ func run() -> void:
 	var before_depth: int = app.undo_stack.size()
 	var before_focus: int = app.lab.focus_id
 	var before_paths: Array = app.lab.paths.duplicate(true)
-	chat("/撞击演示")
-	check("typing plain command explains replacement and preserves live scene", app.sim.snapshot() == before and app.undo_stack.size() == before_depth and app.lab.focus_id == before_focus and "/撞击演示 确认" in history())
 	chat("/撞击演示 未确认")
-	check("incorrect confirmation does not touch the scene", app.sim.snapshot() == before and app.undo_stack.size() == before_depth and app.chart_embedded)
-	chat("/撞击演示 确认")
-	check("only explicit confirmation switches to a validated fresh three-body setup", app.sim.bodies.size() == 3 and app.sim.events.is_empty() and app.sim.time == 0.0 and Storage.validate(app.sim.snapshot()).is_empty())
+	check("unrecognized demo arguments cannot replace the scene", app.sim.snapshot() == before and app.undo_stack.size() == before_depth and app.lab.focus_id == before_focus and app.chart_embedded)
+	chat("/撞击演示")
+	check("plain explicit demo command starts a validated scene immediately", app.sim.bodies.size() == 3 and app.sim.events.is_empty() and app.sim.time == 0.0 and Storage.validate(app.sim.snapshot()).is_empty())
 	check("start is one undoable operation, documented slow motion, entirely local", app.undo_stack.size() == before_depth + 1 and app.sim.time_scale == 0.1 and is_equal_approx(Engine.time_scale, 0.1) and not app.sim.paused and not app.chart_embedded and "假想天体" in history() and app.ai.rounds == 0 and not app.ai.busy)
 	for i in range(460):
 		app._physics_process(0.1 / 120.0)
 		if app.sim.events.size() >= 2 or app.sim.paused: break
 	var events: Array = app.sim.events
-	check("actual app tick yields a physical first breakup and a later second hit", events.size() >= 2 and events[0].type == "fragment" and events[0].fragment_uids.size() >= 2 and events[1].time > events[0].time + 0.1 and not app.sim.paused)
+	check("actual app ticks merge two bodies, then their survivor naturally merges with a third", events.size() >= 2 and events[0].type == "merge" and not events[0].has("fragment_uids") and events[1].type == "merge" and events[1].time > events[0].time and not app.sim.paused)
 	check("second impact carries causal lineage and actually involves downstream body", events.size() >= 2 and events[1].get("parent_event_ids", []).has(events[0].event_id) and events[1].get("generation", 0) >= 1 and "下游行星" in [events[1].survivor, events[1].removed])
 	check("chat shows event IDs, participants, source, and the simulation clock", "#1 ·" in history() and "#2 ·" in history() and "下游行星" in history() and "来自 #1" in history() and "仿真累计" in history())
 	var shown := history().count("仿真事件")

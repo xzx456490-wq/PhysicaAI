@@ -132,7 +132,7 @@ func run() -> void:
 		app._physics_process(0.00005 / app.SOLAR_YEARS_PER_SECOND)
 		sim.paused = true
 	var event: Dictionary = sim.events[-1] if sim.events.size() > impacts else {}
-	check("head-on high energy contact triggers a real topology event", left.ok and right.ok and event.get("type", "") in ["fragment", "fragmentation"], {"event": event})
+	check("head-on high energy contact triggers a real topology event", left.ok and right.ok and event.get("type", "") == "merge" and not event.has("fragment_uids"), {"event": event})
 	app.transcript.hide()
 	await save_picture("sandbox-impact.png")
 	var f := FileAccess.open(app.data_directory.path_join("sandbox-acceptance.json"), FileAccess.WRITE)

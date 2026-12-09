@@ -27,14 +27,9 @@ static func parse_json(value: String):
 func execute(tool_name: String, a = {}) -> Dictionary:
 	if not a is Dictionary:
 		return fail("参数必须是 JSON 对象")
-	# Model and direct tools share this gate; only the app's explicit human
-	# confirmation path can install a pending clone or change replay views.
-	if tool_name in ["spawn_object","remove_object","modify_property","create_experiment","configure_system","set_paused","set_time_scale","generate_report"]:
+	# Replay is an actual, immutable past frame. Never edit or persist it.
+	if tool_name in ["apply_scene_edits","spawn_object","remove_object","modify_property","create_experiment","configure_system","set_gravity","set_paused","set_time_scale","generate_report"]:
 		if app.get("replay_source") != null: return fail("历史回看是只读的。")
-		var draft = app.get("sandbox_draft")
-		if draft is Dictionary and not draft.is_empty(): return fail("现场有待确认修改方案，不能直接修改。")
-	if app.solar_only and app.get("placement_draft") != null and not app.placement_draft.is_empty() and tool_name in ["spawn_object","remove_object","modify_property","create_experiment","configure_system","set_paused","set_time_scale"]:
-		return fail("现场有待确认草案。先由用户确认放置或取消，不能直接修改。")
 	var schemas: Array = definitions(app.solar_only)
 	var schema: Dictionary = {}
 	for item in schemas:
@@ -53,6 +48,8 @@ func execute(tool_name: String, a = {}) -> Dictionary:
 	var result: Dictionary = dispatch(tool_name, a, tx)
 	if result.get("ok", false) and tx.has("before"):
 		app.commit_undo(tx.before)
+	if app is Node and app.solar_only and result.get("ok",false) and app.get("chat_scene")!=null:
+		app.chat_scene.successful(app,tool_name,result)
 	# Rejected argument strings are unrestricted user/model text. Don't retain them
 	# in the audit (which can later be written into a report).
 	audit.append({"tool": tool_name, "arguments": a.duplicate(true) if result.get("ok", false) else {}, "ok": result.get("ok", false), "simulation_time": app.sim.time})
@@ -75,6 +72,7 @@ const PREVIEW_SUBSTEPS := 2500
 const PREVIEW_MIN_DAYS := 0.001
 const PREVIEW_MAX_DAYS := 365.25
 const DAYS_PER_YEAR := 365.25
+const BATCH_EDIT_NAMES := ["modify_property","spawn_object","remove_object","configure_system"]
 const MIN_MASS_SOLAR := 1e-16
 const MAX_MASS_SOLAR := 1e8
 const KINDS := ["star", "planet", "moon", "black_hole"]
@@ -122,12 +120,33 @@ static func detail(body: Dictionary, id: int) -> Dictionary:
 		"density_kg_m3": float(body.m) * SOLAR_KG / (vol * 1e9) if vol > 0.0 else null,
 		"display_radius": body.radius, "position_au": body.p.duplicate(), "velocity_au_yr": body.v.duplicate()}
 
+# ValidationScene deliberately has no camera: evaluate picture-space contact
+# once, on the committed live edit, inside the same original undo transaction.
+func _settle_live_discs(edited:Array,created:Array=[])->Array:
+	if app is Node and app.has_method("settle_display_contact_edits"):
+		return app.settle_display_contact_edits(edited,created)
+	return []
+
 func solar_spawn(a: Dictionary, tx: Dictionary) -> Dictionary:
 	var sim = app.sim
 	if sim.bodies.size() >= 64: return fail("当前桌面沙盒最多64个天体")
 	var kind = a.get("kind", "planet")
 	if not kind is String or kind not in KINDS or a.get("shape", "sphere") != "sphere": return fail("类型仅支持 star/planet/moon/black_hole，显示形状须为球体")
 	if not vector_ok(a.position, 1e5) or not vector_ok(a.velocity, 1e4): return fail("位置须为三分量 AU（各≤1e5），速度须为三分量 AU/年（各≤1e4），均须为有限数")
+	# Resolve an anchor at execution time (a running planet may have moved
+	# several simulated days while the user was waiting for a model reply).
+	var parent_uid:=-1
+	if a.has("relative_to"):
+		var anchor_id := solar_index(sim.bodies, {"name":a.relative_to})
+		if anchor_id < 0: return fail("相对放置的参照天体不存在或名称不唯一。")
+		var anchor: Dictionary = sim.bodies[anchor_id]
+		if kind=="moon" and anchor.get("kind")=="planet":parent_uid=int(anchor.uid)
+		a = a.duplicate(true)
+		for k in 3:
+			a.position[k] = float(a.position[k]) + float(anchor.p[k])
+			a.velocity[k] = float(a.velocity[k]) + float(anchor.v[k])
+		if not vector_ok(a.position,1e5) or not vector_ok(a.velocity,1e4):
+			return fail("相对偏移换算为现场位置或速度后超出数值范围。")
 	var mass = a.get("mass", DEFAULT_MASS[kind])
 	if not number(mass, MIN_MASS_SOLAR, MAX_MASS_SOLAR): return fail("质量须在 1e-16–1e8 太阳质量")
 	for b in sim.bodies:
@@ -153,12 +172,15 @@ func solar_spawn(a: Dictionary, tx: Dictionary) -> Dictionary:
 	stage(tx, "spawn_object")
 	var body := Simulation.body(label, mass, a.position, a.velocity, draw)
 	body.merge({"kind": kind, "physical_radius": phys, "uid": sim.allocate_uid()}, true)
+	if parent_uid>=0:body["parent_uid"]=parent_uid
 	sim.bodies.append(body)
 	sim.topology_revision += 1
 	sim.rebaseline()
 	app.refresh_celestial_after_edit()
 	var object := detail(body, sim.bodies.size() - 1)
-	return {"ok": true, "id": object.id, "uid": object.uid, "name": label, "object": object}
+	var collisions:=_settle_live_discs([], [int(body.uid)])
+	return {"ok":true,"id":solar_index(sim.bodies,{"uid":body.uid}),"uid":object.uid,"name":label,"object":object,
+		"created_state":object,"retained":solar_index(sim.bodies,{"uid":body.uid})>=0,"contact_events":collisions}
 
 func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 	var sim = app.sim
@@ -173,6 +195,9 @@ func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 	var body: Dictionary = sim.bodies[id]
 	var before := detail(body, id)
 	var copy := body.duplicate(true)
+	var physical_event:Dictionary={}
+	var contact_events:Array=[]
+	var edit_hit := {}
 	var black_hole: bool = before.kind == "black_hole"
 	var requested_draw := float(body.radius)
 	if prop in ["position", "velocity"]:
@@ -211,11 +236,47 @@ func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 	if copy != body:
 		stage(tx, "modify_property")
 		sim.bodies[id] = copy
+		if prop == "position" and app is Node and app.get("lab") != null:
+			# Watch BEFORE the swept settlement: watch() snapshots the latest
+			# event id, and the settlement below may create the merge event
+			# the ruler must notice. Watching after would swallow it.
+			app.lab.edit_encounter.watch(int(copy.uid))
+		if prop == "position":
+			# A manual move is a straight relocation, not integrated motion:
+			# route it through the solver's own swept contact check so a
+			# drag across another body settles at the crossing point instead
+			# of teleporting through it. Velocities and clock are untouched.
+			edit_hit = sim.apply_swept_edit(id, body.p, a.value)
+			if not edit_hit.is_empty():physical_event=sim.events.back()
 		sim.rebaseline()
 		app.refresh_celestial_after_edit()
+		contact_events=_settle_live_discs([int(copy.uid)])
+	var after_body := copy
+	var after_id := id
+	var edit_collision := {}
+	var ev:Dictionary=physical_event
+	for entry in contact_events:
+		if int(entry.survivor_uid)==int(before.uid) or int(entry.removed_uid)==int(before.uid):
+			ev=entry
+			break
+	if not ev.is_empty():
+		edit_collision = {"kind": String(ev.get("type","")), "type": String(ev.get("type", "")),
+			"event_id": int(ev.get("event_id", 0)), "survivor": String(ev.get("survivor", "")),
+			"removed": String(ev.get("removed", "")),
+			"display_contact": ev.get("cause","")=="display_disc_contact"}
+		var idx := solar_index(sim.bodies, {"uid": before.uid})
+		if idx >= 0:
+			after_body = sim.bodies[idx]
+			after_id = idx
+		else:
+			var sidx := solar_index(sim.bodies, {"uid": int(ev.get("survivor_uid", -1))})
+			if sidx >= 0:
+				after_body = sim.bodies[sidx]
+				after_id = sidx
 	return {"ok": true, "id": id, "uid": before.uid, "name": before.name, "property": prop, "value": a.value,
-		"mass_policy": policy if prop in SIZE_PROPERTIES else "not_applicable", "before": before, "after": detail(copy, id),
+		"mass_policy": policy if prop in SIZE_PROPERTIES else "not_applicable", "before": before, "after": detail(after_body, after_id),
 		"display_scale_limited": float(copy.radius) != requested_draw, "requested_display_radius": requested_draw,
+		"edit_collision": edit_collision,"contact_events":contact_events,
 		"display_note": "夸张显示比例已达渲染范围，但物理半径与质量仍按实际计算" if float(copy.radius) != requested_draw else "显示半径已按比例更新"}
 
 func solar_remove(a: Dictionary, tx: Dictionary) -> Dictionary:
@@ -230,6 +291,64 @@ func solar_remove(a: Dictionary, tx: Dictionary) -> Dictionary:
 	sim.rebaseline()
 	app.refresh_celestial_after_edit()
 	return {"ok": true, "uid": removed.uid, "name": removed.name, "removed": removed, "remaining": sim.bodies.size(), "undoable": true}
+
+# A synchronous transaction, not a forecast: validate dependent operations on
+# the same starting state, never stepping the clock or creating presentation.
+class ValidationScene extends RefCounted:
+	var sim
+	var solar_only := true
+	var replay_source = null
+	func drag_checkpoint_already_taken() -> bool: return true
+	func refresh_celestial_after_edit() -> void: pass
+	func commit_undo(_entry) -> void: pass
+
+func apply_scene_edits(a: Dictionary, tx: Dictionary) -> Dictionary:
+	var edits = a.get("edits")
+	if not edits is Array or edits.is_empty() or edits.size() > 8:
+		return fail("一次批量修改需要 1–8 项操作。")
+	var live = app.sim
+	var original: Dictionary = live.snapshot()
+	var stage_scene := ValidationScene.new()
+	stage_scene.sim = Simulation.new()
+	stage_scene.sim.restore(original)
+	stage_scene.sim.softening = live.softening
+	stage_scene.sim.display_contact_mode=live.display_contact_mode
+	var validator = get_script().new(stage_scene)
+	var operations: Array = []
+	var moving: Array = []
+	var touched:Array=[]
+	var created:Array=[]
+	var contact_events:Array=[]
+	for n in edits.size():
+		var item = edits[n]
+		if not item is Dictionary or item.size() != 2 or not item.get("tool") in BATCH_EDIT_NAMES or not item.get("arguments") is Dictionary:
+			return fail("第 %d 项不是支持的天体编辑；整组未执行。" % (n+1))
+		var checked: Dictionary = validator.execute(item.tool,item.arguments)
+		if not checked.ok: return fail("第 %d 项无效：%s；整组未执行。" % [n+1,checked.error])
+		operations.append(checked)
+		if item.tool=="spawn_object":created.append(int(checked.uid))
+		elif item.tool=="modify_property" and checked.before!=checked.after:touched.append(int(checked.uid))
+		if item.tool == "modify_property" and checked.property == "position" and checked.before != checked.after:
+			moving.append(checked.uid)
+	var edited: Dictionary = stage_scene.sim.snapshot()
+	if edited != original:
+		stage(tx, "apply_scene_edits")
+		# Match the regular edit path, leaving the running engine, sampled
+		# collision history and softening untouched. Nothing advanced in staging.
+		var kept_history: Array = live.collision_frames.duplicate()
+		var kept_softening: float = live.softening
+		# Watch BEFORE restoring the staged result: watch() snapshots the
+		# latest event id, and the staged edits may already have settled a
+		# merge whose event the ruler must notice, not swallow.
+		if app is Node and app.get("lab") != null:
+			for uid in moving:
+				if solar_index(live.bodies,{"uid":uid}) >= 0: app.lab.edit_encounter.watch(uid)
+		live.restore(edited)
+		live.softening = kept_softening
+		live.collision_frames.assign(kept_history)
+		app.refresh_celestial_after_edit()
+		contact_events=_settle_live_discs(touched,created)
+	return {"ok":true,"contact_events":contact_events,"edits_count":edits.size(),"operations":operations,"model_time":live.time,"changed":edited != original}
 
 # Pair work is one full n·(n−1)/2 charge per orbital substep or post-contact
 # rescan, measured by Simulation before each pass, not a count of individual
@@ -350,16 +469,12 @@ func dispatch(n: String, a: Dictionary, tx: Dictionary) -> Dictionary:
 				sim.set(a.property, float(a.value))
 				sim.rebaseline()
 			return {"ok": true, "property": a.property, "value": a.value}
-		"propose_sandbox_edit":
-			return app.propose_sandbox_edit(a)
+		"apply_scene_edits":
+			return apply_scene_edits(a,tx)
 		"focus_pair":
 			return app.focus_solar_pair(a)
 		"get_collision_timeline":
 			return app.collision_timeline(a)
-		"propose_placement":
-			return app.propose_placement(a)
-		"preview_orbits":
-			return solar_preview(a)
 		"list_objects":
 			var objects: Array = []
 			for i in sim.bodies.size(): objects.append(detail(sim.bodies[i], i))
@@ -636,7 +751,7 @@ static func definitions(solar_only: bool = true) -> Array:
 	var selectors := {"id": {"type": "integer"}, "uid": {"type": "integer"}, "name": {"type": "string"}}
 	var descriptions := {
 		"create_experiment": "恢复太阳、八大行星和月球预设，会替换当前场景。",
-		"spawn_object": "创建会参与相互引力的命名星体。position=AU，velocity=AU/年，mass=太阳质量；物理半径radius_km，radius仅为夸张显示尺寸。黑洞质量决定物理半径。省略质量及半径使用所选类型的预设值。",
+		"spawn_object": "创建会参与相互引力的命名星体。position=AU，velocity=AU/年，mass=太阳质量。用户说“在某天体附近”请提供 relative_to（精确名称），坐标和速度作为相对它在执行瞬间的偏移；不指定参照时均为绝对值。物理半径radius_km，radius仅为夸张显示尺寸。黑洞质量决定物理半径。省略质量及半径使用所选类型的预设值。",
 		"modify_property": "指定name、稳定uid或列表当前id三者之一。mass为太阳质量，position为AU，velocity为AU/年，radius_km为千米，physical_radius为AU，volume_km3为绝对体积，volume_factor为体积倍率。尺寸变化默认保持密度；明确要求质量不变才指定constant_mass。黑洞半径仅由质量决定。",
 		"focus_object": "指定name、稳定uid或当前id三选一，镜头聚焦并跟随该天体，不改变轨道。",
 		"configure_system": "设置仿真牛顿引力常量 g_constant。",
@@ -655,26 +770,17 @@ static func definitions(solar_only: bool = true) -> Array:
 			fn.parameters.required = ["property", "value"]
 		if fn.name == "spawn_object":
 			fn.parameters.properties.shape.enum = ["sphere"]
-			fn.parameters.properties.merge({"kind": {"type": "string", "enum": KINDS}, "name": {"type": "string"}, "radius_km": {"type": "number"}})
+			fn.parameters.properties.merge({"relative_to":{"type":"string","description":"当下参照天体名；position 与 velocity 均为相对此天体的偏移"}, "kind": {"type": "string", "enum": KINDS}, "name": {"type": "string"}, "radius_km": {"type": "number"}})
 			fn.parameters.required = ["position", "velocity"]
 		if fn.name == "focus_object":
 			fn.parameters.properties = selectors.duplicate(true)
 			fn.parameters.required = []
 		if fn.name == "configure_system": fn.parameters.properties.property.enum = ["g_constant"]
 		solar_tools.append(item)
-	solar_tools.append(definition("propose_placement","试放一个月球质量和半径的候选天体；只计算并显示物理副本，不提交。target_name / target_uid 选一，或使用用户已选目标；mode 为撞向/擦过/绕行。确认必须由用户在底栏单独输入。",{"target_name":{"type":"string"},"target_uid":{"type":"integer"},"mode":{"type":"string","enum":["impact","flyby","orbit"]},"name":{"type":"string"},"duration_days":{"type":"number","minimum":0.01,"maximum":30}},["mode"]))
-	var edit_item := {"type":"object","properties":{"tool":{"type":"string","enum":["modify_property","spawn_object","remove_object","configure_system"]},"arguments":{"type":"object"}},"required":["tool","arguments"],"additionalProperties":false}
-	solar_tools.append(definition("propose_sandbox_edit",
-		"一次提出 1–8 步原子编辑，然后用两个副本实算修改前后轨道；不会修改现场。edits 按顺序执行，每步 tool 和 arguments 等同现场工具。同一请求内把用户列出的全部编辑放进同一个提案。明确使用目标/参考天体的精确名称；比较应给 duration_days，1年=365.25天。最终确认只能由用户在底栏输入，任何模型不能代替。",
-		{"edits":{"type":"array","minItems":1,"maxItems":8,"items":edit_item},"target_name":{"type":"string"},"reference_name":{"type":"string"},"duration_days":{"type":"number","minimum":0.001,"maximum":365.25}},["edits"]))
+	var edit_item := {"type":"object","properties":{"tool":{"type":"string","enum":BATCH_EDIT_NAMES},"arguments":{"type":"object"}},"required":["tool","arguments"],"additionalProperties":false}
+	solar_tools.append(definition("apply_scene_edits","将 1–8 个天体编辑直接作为一组应用到当前现场，支持一次撤销；任何一步无效则全部不改。每一步 tool、arguments 与对应单项工具相同。", {"edits":{"type":"array","minItems":1,"maxItems":8,"items":edit_item}},["edits"]))
 	solar_tools.append(definition("focus_pair","让两颗当前天体同框或跟随第一颗并瞄准第二颗。只变镜头。first/second 填精确名称，或从天体清单得到的编号（字符串）。",{"first":{"type":"string"},"second":{"type":"string"},"mode":{"type":"string","enum":["frame","aim"]}},["first","second"]))
 	solar_tools.append(definition("get_collision_timeline","读取实际碰撞、因果链和测量值。event_id 指定单一事件；省略返回最近事件。不能通过模型跳进历史快照。",{"event_id":{"type":"integer","minimum":0}},[]))
-	var preview_args := selectors.duplicate(true)
-	preview_args.merge({"duration_days": {
-		"type": "number", "minimum": PREVIEW_MIN_DAYS, "maximum": PREVIEW_MAX_DAYS,
-		"description": "从当前时刻起向前预演的天数（不是当前场景 t）；例如 30 表示未来 30 天。1 年 = 365.25 天，单次最大 365.25 天。若用户要求更久，请说明限制，不能擅自用较短时长替代。"},
-		"reference_name": {"type": "string"}})
-	solar_tools.append(definition("preview_orbits", "从当前场景副本向前预演 0.001–365.25 天，不改变现场。场景 t 的单位是年，与本工具的 duration_days（天）不同。指定目标name/uid/id及可选的不同参考天体reference_name；按calculated_days报告实际时长。若用户请求超过一年，直接说明限制，不要自动缩短或重复调用。", preview_args, ["duration_days"]))
 	solar_tools.append(definition("list_objects", "列出所有实际天体，包括稳定uid、当前id、名称、物理质量、体积、半径和速度；不会改变场景。", {}, []))
 	solar_tools.append(definition("remove_object", "删除指定的仿真天体（可撤销）；name、uid、id三选一，不涉及磁盘文件。", selectors, []))
 	return solar_tools

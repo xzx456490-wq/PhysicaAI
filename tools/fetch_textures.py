@@ -54,7 +54,7 @@ def main():
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     if args.check:
         listed = set()
-        for item in manifest["assets"]:
+        for item in manifest["assets"] + manifest.get("bundled_lunar_derivatives", []):
             name = item["file"]
             file = TEXTURES / name
             listed.add(name)

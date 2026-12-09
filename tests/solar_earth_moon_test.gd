@@ -1,4 +1,5 @@
 extends SceneTree
+const ReferencePoints = preload("res://tests/solar_reference_points.gd")
 ## Geometry QA uses actual world-space sphere meshes, not the model's nominal radius alone.
 const S = preload("res://scripts/simulation.gd")
 var app
@@ -40,7 +41,7 @@ func normal_geometry(tag: String) -> Dictionary:
 		return first_violation
 	var earth: Node3D = app.lab.bodies_visual[e]
 	var moon: Node3D = app.lab.bodies_visual[m]
-	var dc := maxf(earth.global_position.distance_to(S.vector(app.sim.bodies[e].p)*5.0), moon.global_position.distance_to(S.vector(app.sim.bodies[m].p)*5.0))
+	var dc := maxf(ReferencePoints.world_center_error(app.lab,earth.global_position,app.sim.bodies[e].p), ReferencePoints.world_center_error(app.lab,moon.global_position,app.sim.bodies[m].p))
 	var actual_gap := earth.global_position.distance_to(moon.global_position) - envelope(earth,earth.global_position) - envelope(moon,moon.global_position)
 	var both_drawn := earth.is_visible_in_tree() and moon.is_visible_in_tree()
 	# An unresolved satellite may intentionally have no drawn surface in the
@@ -139,13 +140,22 @@ func run() -> void:
 		phases += 1
 	ck(phases==53,"tested one real lunar orbit worth of geometry",{"steps":phases,"sim_days":app.sim.time*365.25})
 	ck(first_violation.is_empty() and runs >= 160 and drawn_pairs>=53 and min_gap > 0.0 and max_center_delta <= 1e-5,"no mesh-shell overlap or position relocation over all captured views",{"samples":runs,"both_drawn":drawn_pairs,"min_gap":min_gap,"max_center_delta":max_center_delta,"first_violation":first_violation})
-	# Now explicitly request a physical intersection and resume the same simulation.
-	var issue: Dictionary = app.run_tool("modify_property",{"name":"地球","property":"radius_km","value":500000.0,"mass_policy":"constant_mass"},false)
-	var n: int = app.sim.bodies.size()
-	app.sim.step(1e-6)
-	var contact: bool = false
-	if not app.sim.events.is_empty():
-		var e = app.sim.events.back()
-		contact = e.type == "merge" and e.removed == "月球"
-	ck(issue.ok and contact and app.sim.bodies.size() == n-1,"intentional real contact still merges; no visual rule changed physics",{"objects_before":n,"objects_after":app.sim.bodies.size(),"event":app.sim.events.back() if not app.sim.events.is_empty() else null})
+	# Compare the same experiment under the two documented policies.
+	app.submit_chat("/地月");app.lab.skip_flight();app.lab.update_visuals();app.lab.update_camera()
+	app._seed_disc_contacts()
+	var before:=paired_projection()
+	var n:int=app.sim.bodies.size();var t:float=app.sim.time
+	var ei:=body_id("地球");var mi:=body_id("月球")
+	var euid:int=app.sim.bodies[ei].uid;var muid:int=app.sim.bodies[mi].uid
+	var enlarged:=500000./149597870.7
+	var offline:=S.new();offline.restore(app.sim.snapshot());offline.bodies[ei].physical_radius=enlarged;offline.rebaseline()
+	ck(before.inside and before.gap_px>0.,"both painted discs genuinely separate before the explicit Earth edit",before)
+	var sep:=S.distance64(offline.bodies[ei].p,offline.bodies[mi].p)
+	ck(sep<enlarged+offline.bodies[mi].physical_radius and offline.events.is_empty(),"independent numerical clone begins with true sphere overlap before stepping",sep)
+	app.submit_chat("/半径 地球 500000 保质量")
+	var ev:Dictionary={} if app.sim.events.is_empty() else app.sim.events.back()
+	ck(app.sim.time==t and ev.get("cause")=="display_disc_contact" and ev.type=="merge" and int(ev.removed_uid)==muid and int(ev.survivor_uid)==euid and app.sim.bodies.size()==n-1,"paused bottom-bar radius change activates the visible Earth/Moon pair at once",ev.get("cause"))
+	offline.step(1e-6)
+	var phys:Dictionary={} if offline.events.is_empty() else offline.events.back()
+	ck(offline.events.size()==1 and phys.type=="merge" and not phys.has("cause") and phys.removed_uid==muid and phys.survivor_uid==euid and offline.bodies.size()==n-1,"numerical run with no viewport still resolves the true surface overlap for the same stable IDs",phys.get("type"))
 	quit(failures)
