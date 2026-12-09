@@ -548,6 +548,8 @@ func summarize(result: Dictionary, tool: String = "") -> String:
 		# absorbs nothing, so name the body that touched the surface.
 		var who := String(c.get("removed", ""))
 		if who.is_empty(): who = String(c.get("survivor", ""))
+		if bool(c.get("display_contact", false)):
+			return "移动贴上 %s：%s（事件 #%d），显示圆盘贴上即按碰撞结算。可用 /撤销 恢复。" % [who, what, int(c.get("event_id", 0))]
 		return "移动穿过 %s：%s（事件 #%d），已在穿过点按物理结算。可用 /撤销 恢复。" % [who, what, int(c.get("event_id", 0))]
 	if tool == "modify_property" and result.get("property", "") in ["volume_factor", "volume_km3", "radius_km", "physical_radius"] and result.has("before") and result.has("after"):
 		return summarize_solar_resize(result)

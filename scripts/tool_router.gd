@@ -233,6 +233,16 @@ func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 			# drag across another body settles at the crossing point instead
 			# of teleporting through it. Velocities and clock are untouched.
 			edit_hit = sim.apply_swept_edit(id, body.p, a.value)
+			if edit_hit.is_empty() and app is Node and app.get("lab") != null:
+				# Display-contact rule (user decision 2026-12-09, "画面即判
+				# 定"): for the edited pair only, drawn discs touching on
+				# screen counts as contact while the true gap is inside
+				# near_band. The integrator is untouched: pairs that drift
+				# together in simulation never merge this way.
+				var partner: int = app.lab.edit_encounter.display_contact_partner(id)
+				if partner >= 0:
+					sim._merge(id, partner, sim.time)
+					edit_hit = {"other": partner, "fraction": 1.0, "kind": "merge", "display_contact": true}
 		sim.rebaseline()
 		app.refresh_celestial_after_edit()
 	var after_body := copy
@@ -242,7 +252,8 @@ func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 		var ev: Dictionary = sim.events.back() if not sim.events.is_empty() else {}
 		edit_collision = {"kind": String(edit_hit.kind), "type": String(ev.get("type", "")),
 			"event_id": int(ev.get("event_id", 0)), "survivor": String(ev.get("survivor", "")),
-			"removed": String(ev.get("removed", ""))}
+			"removed": String(ev.get("removed", "")),
+			"display_contact": bool(edit_hit.get("display_contact", false))}
 		var idx := solar_index(sim.bodies, {"uid": before.uid})
 		if idx >= 0:
 			after_body = sim.bodies[idx]

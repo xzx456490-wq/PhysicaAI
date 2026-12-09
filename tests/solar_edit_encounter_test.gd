@@ -49,10 +49,52 @@ func run():
 	var pos:=m+axis*0.0007+depth*0.00045
 	var earth_before: float = lab.visual_radius(earth)
 	var mercury_before: float = lab.visual_radius(mercury)
-	check(move_at(pos).ok,"actual position tool")
-	var er:float=lab.visual_radius(earth)
-	check(ruler.slots==Vector2i(earth,mercury) and is_equal_approx(er,earth_before),"fixed camera retains the Earth mesh well before contact",er)
-	check(is_equal_approx(lab.visual_radius(mercury),mercury_before),"fixed camera retains the other planet mesh")
+	var n0: int = app.sim.bodies.size()
+	# Display-contact rule (user decision 2026-12-09, "画面即判定"): the edited
+	# pair merges as soon as the drawn discs touch, even though the true gap
+	# here is still ~115,656 km. The old "projection-only overlap is safe"
+	# premise no longer holds for an edit; it only holds for passive overlap
+	# (direct state setup below, no tool move).
+	var r_pos: Dictionary = move_at(pos)
+	var ev0: Dictionary = {} if app.sim.events.is_empty() else app.sim.events.back()
+	check(r_pos.ok and not ev0.is_empty() and ev0.type == "merge"
+		and "地球" in [ev0.survivor, ev0.removed] and "水星" in [ev0.survivor, ev0.removed]
+		and app.sim.bodies.size() == n0 - 1
+		and bool((r_pos.get("edit_collision", {}) as Dictionary).get("display_contact", false)),
+		"edited pair merges at first disc touch (display contact)", ev0.get("type"))
+	check(is_equal_approx(app.sim.bodies[id("地球")].m, masses[0] + masses[1]),
+		"display-contact merge conserves mass", app.sim.bodies[id("地球")].m)
+	app.local_command("/撤销")
+	check(app.sim.bodies.size() == n0 and id("水星") >= 0 and app.sim.events.is_empty(),
+		"undo restores the display-contact merge", app.sim.bodies.size())
+	# Undo rebuilds the scene (lab.setup resets the camera), so re-frame the
+	# same close-up the drag below depends on. Earth is back at its preset
+	# position (~1 AU away, off-screen in this close-up), so place it next to
+	# Mercury by direct state setup first — a tool move here would itself
+	# merge on display contact before the drag even starts.
+	mercury = id("水星")
+	m = S.vector(app.sim.bodies[mercury].p)
+	earth = id("地球")
+	app.sim.bodies[earth].p = [m.x + axis.x * 0.0007 + depth.x * 0.00045,
+		m.y + axis.y * 0.0007 + depth.y * 0.00045,
+		m.z + axis.z * 0.0007 + depth.z * 0.00045]
+	app.sim.rebaseline()
+	lab.release_view()
+	lab.skip_flight()
+	# Origin-relative target: update_camera recenters the render origin onto
+	# the target, so an absolute m*5 here would double-count the origin that
+	# the top framing already moved onto Mercury.
+	var _o: Array = lab.render_origin_au
+	lab.target = Vector3((m.x - float(_o[0])) * lab.WORLD_PER_AU, (m.y - float(_o[1])) * lab.WORLD_PER_AU, (m.z - float(_o[2])) * lab.WORLD_PER_AU)
+	lab.distance = 0.018
+	lab.elevation = 0.12
+	lab.azimuth = 0.6
+	lab.update_camera()
+	lab.update_visuals()
+	# The same rule through a real Option-drag: Earth dragged onto Mercury's
+	# pixel merges instead of parking on top of it.
+	earth = id("地球")
+	mercury = id("水星")
 	var start:Vector2=lab.camera.unproject_position(lab.bodies_visual[earth].position)
 	var target:Vector2=lab.camera.unproject_position(lab.bodies_visual[mercury].position)
 	var button:=InputEventMouseButton.new()
@@ -70,9 +112,24 @@ func run():
 	button.position=target
 	button.pressed=false
 	app.viewport_box.gui_input.emit(button)
-	var projection:float=lab.camera.unproject_position(lab.bodies_visual[earth].position).distance_to(target)
-	check(lab.selected_id==earth and projection<1.2 and ruler.gap_km>20000 and app.sim.events.is_empty(),"actual Option drag puts Earth on Mercury's pixel, not its depth",{"gap_km":ruler.gap_km,"offset_px":projection})
-	check(is_equal_approx(er,lab.visual_radius(earth)) and app.sim.bodies[earth].m==masses[0] and app.sim.bodies[mercury].m==masses[1],"no dodge/resizing of mesh and no mass change")
+	var ev_drag:Dictionary={} if app.sim.events.is_empty() else app.sim.events.back()
+	check(not ev_drag.is_empty() and ev_drag.type=="merge"
+		and "地球" in [ev_drag.survivor,ev_drag.removed] and "水星" in [ev_drag.survivor,ev_drag.removed]
+		and app.sim.bodies.size()==n0-1,
+		"actual Option drag onto Mercury's pixel merges on display contact",ev_drag.get("type"))
+	app.local_command("/撤销")
+	check(app.sim.bodies.size()==n0 and id("水星")>=0 and app.sim.events.is_empty(),
+		"undo restores the Option-drag merge", app.sim.bodies.size())
+	# Passive overlap still proves "not touching" and never merges: the same
+	# geometry, placed by direct state setup (no tool move), keeps both bodies
+	# and the negative ruler annotation.
+	earth = id("地球")
+	mercury = id("水星")
+	m=S.vector(app.sim.bodies[mercury].p)
+	app.sim.bodies[earth].p=[m.x+axis.x*0.0007+depth.x*0.00045,m.y+axis.y*0.0007+depth.y*0.00045,m.z+axis.z*0.0007+depth.z*0.00045]
+	app.sim.rebaseline()
+	lab.update_visuals()
+	ruler.watch(int(app.sim.bodies[earth].uid))
 	ruler.refresh(true)
 	app.refresh_encounter_hint()
 	check(app.encounter_hint.visible and "表面间距" in app.encounter_hint.text,"rendered negative annotation",ruler.caption)
