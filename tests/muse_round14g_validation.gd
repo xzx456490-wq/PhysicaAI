@@ -137,7 +137,11 @@ func contact():
 func compact(offset:float,ray:float,kind:String)->Dictionary:
 	var s=S.new()
 	s.reset()
-	var h=S.body("测试洞",10.,[0.,0.,0.],[0.,0.,0.])
+	# Small draw radius (0.0001): the black ball (4e-5 AU) stays smaller than
+	# Rt (0.0064 AU) so the tidal case can disrupt first. With the default
+	# draw (0.1 -> ball 0.04 AU) the miss and tidal cases would both be
+	# captured by the ball under the 2026-12-09 rule.
+	var h=S.body("测试洞",10.,[0.,0.,0.],[0.,0.,0.],0.0001)
 	h.merge({"uid":s.allocate_uid(),"kind":"black_hole","physical_radius":S.schwarzschild_radius_au(h.m)})
 	var p=S.body("过境体",1.66012e-7,[.001,0.,0.] if ray>0 else [-.001,offset,0.],[0.,20.,0.] if ray>0 else [9000.,0.,0.])
 	p.merge({"uid":s.allocate_uid(),"kind":kind,"physical_radius":ray})
@@ -147,12 +151,14 @@ func compact(offset:float,ray:float,kind:String)->Dictionary:
 func black_hole():
 	reset_default()
 	var rs:=S.schwarzschild_radius_au(10.)
-	var miss:=compact(60.*rs,0.,"body")
+	# 1e-4 AU is just outside the 4e-5 AU black ball. The old 60*Rs offset
+	# (1.8e-5 AU) is inside the ball under the new rule.
+	var miss:=compact(1e-4,0.,"body")
 	var hit:=compact(0.,0.,"body")
 	var tidal:=compact(0.,2439.7/149597870.7,"planet")
-	ck(miss.bodies==2 and miss.events.is_empty() and not miss.paused,"off-axis at 60r_s escaped the displayed disk")
-	ck(hit.bodies==1 and hit.events.size()==1 and hit.events[0].type=="capture","true horizon crossing still captures")
-	ck(tidal.bodies>2 and tidal.events[0].get("cause","")=="tidal_disruption","tidal disruption outside horizon is distinct from contact")
+	ck(miss.bodies==2 and miss.events.is_empty() and not miss.paused,"off-axis just outside the black ball escapes intact")
+	ck(hit.bodies==1 and hit.events.size()==1 and hit.events[0].type=="capture","touching the black ball still captures")
+	ck(tidal.bodies>2 and tidal.events[0].get("cause","")=="tidal_disruption","tidal disruption outside the black ball is distinct from contact")
 	app.submit_chat("/黑洞演示")
 	app.lab.skip_flight()
 	app.transcript.hide()

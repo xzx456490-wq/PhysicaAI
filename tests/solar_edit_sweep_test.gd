@@ -76,23 +76,44 @@ func run() -> void:
 		and app.sim.bodies[1].p == [0.0002, 0.0, 0.0],
 		"move stopping short of contact has no event and lands on target", r3)
 
-	# 4. Crossing a black hole's tidal radius (but not its horizon) disrupts
-	# the planet into tidal parcels, exactly like integrated motion.
+	# 4a. Dragging a planet across the black ball captures it at the crossing
+	# point, exactly like integrated motion. The planet starts outside the
+	# ball (0.07 AU > 0.056 AU) and the drag crosses it.
 	app.sim.reset("orbit")
 	var hole := Sim.body("黑洞", 10.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.14)
 	hole.merge({"uid": 0, "kind": "black_hole", "physical_radius": Sim.schwarzschild_radius_au(10.0)}, true)
-	var planet := make_body(1, "行星", 3.00349e-6, [0.01, 0.0, 0.0], [0.0, 0.0, 0.0], 6371.0, "planet")
+	var planet := make_body(1, "行星", 3.00349e-6, [0.07, 0.0, 0.0], [0.0, 0.0, 0.0], 6371.0, "planet")
 	app.sim.bodies = [hole, planet]
 	app.sim.rebaseline()
 	app.sim.paused = true
-	var tide := Sim.tidal_radius_au(hole, planet)
-	var r4: Dictionary = edit_position(1, [-0.01, 0.0, 0.0])
+	var r4: Dictionary = edit_position(1, [-0.07, 0.0, 0.0])
 	var ev4: Dictionary = app.sim.events.back() if not app.sim.events.is_empty() else {}
-	check(r4.ok and String(r4.edit_collision.get("type", "")) == "fragment"
-		and String(ev4.get("cause", "")) == "tidal_disruption"
+	check(r4.ok and String(r4.edit_collision.get("type", "")) == "capture"
+		and String(ev4.get("cause", "")) != "tidal_disruption"
+		and app.sim.bodies.size() == 1,
+		"drag across the black ball captures instead of teleporting",
+		{"edit_collision": r4.get("edit_collision", {})})
+
+	# 4b. Crossing a black hole's tidal radius (but not its ball) disrupts
+	# the planet into tidal parcels, exactly like integrated motion. The
+	# hole needs a small draw radius (0.0001) so its ball (4e-5 AU) stays
+	# smaller than the tidal radius; with the default draw the drag in 4a
+	# would capture first.
+	app.sim.reset("orbit")
+	var small_hole := Sim.body("黑洞", 10.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0001)
+	small_hole.merge({"uid": 0, "kind": "black_hole", "physical_radius": Sim.schwarzschild_radius_au(10.0)}, true)
+	var planet2 := make_body(1, "行星", 3.00349e-6, [0.01, 0.0, 0.0], [0.0, 0.0, 0.0], 6371.0, "planet")
+	app.sim.bodies = [small_hole, planet2]
+	app.sim.rebaseline()
+	app.sim.paused = true
+	var tide := Sim.tidal_radius_au(small_hole, planet2)
+	var r4b: Dictionary = edit_position(1, [-0.01, 0.0, 0.0])
+	var ev4b: Dictionary = app.sim.events.back() if not app.sim.events.is_empty() else {}
+	check(r4b.ok and String(r4b.edit_collision.get("type", "")) == "fragment"
+		and String(ev4b.get("cause", "")) == "tidal_disruption"
 		and app.sim.bodies.size() == 3,
 		"drag across tidal radius disrupts instead of teleporting",
-		{"tidal_radius_au": tide, "edit_collision": r4.get("edit_collision", {})})
+		{"tidal_radius_au": tide, "edit_collision": r4b.get("edit_collision", {})})
 
 	# 5. A velocity edit relocates nothing, so no sweep and no event.
 	fixture()

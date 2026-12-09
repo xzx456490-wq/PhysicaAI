@@ -75,7 +75,7 @@ func peri_sun() -> void:
 	fresh()
 	var sun: Dictionary=app.sim.bodies[slot("太阳")]
 	var at: Array=sun.p.duplicate()
-	var added: Dictionary=app.run_tool("spawn_object",{"kind":"black_hole","name":"尺度黑洞","mass":10.0,"relative_to":"太阳","position":[0.045,0.0,0.0],"velocity":[0.0,0.0,0.0]},false)
+	var added: Dictionary=app.run_tool("spawn_object",{"kind":"black_hole","name":"尺度黑洞","mass":10.0,"relative_to":"太阳","position":[0.09,0.0,0.0],"velocity":[0.0,0.0,0.0]},false)
 	ck(added.ok,"place real 10-solar-mass hole near Sun through sandbox API")
 	if not added.ok: return
 	freeze_view(offset(at,[1.0,0.0,0.0],0.014),0.68)
@@ -86,7 +86,7 @@ func peri_sun() -> void:
 	var fixed_radius:float=sun.physical_radius
 	var fixed_mass:float=sun.m
 	for j in 3:
-		var d:float=[0.045,0.012,0.045][j]
+		var d:float=[0.09,0.07,0.09][j]
 		var r: Dictionary=move("尺度黑洞",offset(at,[1.0,0.0,0.0],d),j==1)
 		ck(r.ok,"live direct "+("batch" if j==1 else "position")+" relocation "+str(j),null if r.ok else r)
 		lab.update_visuals(); lab.update_camera()
@@ -100,11 +100,12 @@ func peri_sun() -> void:
 		if not baseline and j==1:
 			lab.edit_encounter.refresh(true); app.refresh_encounter_hint()
 			var txt:String=app.encounter_hint.text
-			# 0.012 AU sits just outside the 10-solar-mass hole's 0.010 AU tidal
-			# radius for the Sun: close enough to overlap discs, far enough
-			# that the swept edit must NOT disrupt the Sun (a manual move to
-			# 0.008 AU would, correctly, tear it apart at the crossing).
-			ck(app.encounter_hint.is_visible_in_tree() and "太阳" in txt and "尺度黑洞" in txt and "视界" in txt and "未吞入" in txt and "确认吞入" not in txt and "已跨入视界" not in txt and absf(lab.edit_encounter.gap_km-gaps[-1])<3.0,"visible readout names real center–horizon gap close to the hole without calling it capture",txt)
+			# 0.07 AU sits just outside the 0.0607 AU black-ball capture
+			# boundary (ball 0.056 + Sun radius): close enough to overlap
+			# discs, far enough that the swept edit must NOT capture the Sun
+			# (a manual move inside the ball would, correctly, swallow it
+			# at the crossing).
+			ck(app.encounter_hint.is_visible_in_tree() and "太阳" in txt and "尺度黑洞" in txt and "黑球" in txt and "未吞入" in txt and "碰到黑球即吞噬" in txt and "确认吞入" not in txt and "已跨入视界" not in txt and absf(lab.edit_encounter.gap_km-gaps[-1])<3.0,"visible readout names real center–black-ball gap close to the hole without calling it capture",txt)
 		if not baseline and j==0:
 			var node: MeshInstance3D = lab.bodies_visual[slot("尺度黑洞")]
 			var real_projection := pinhole(h.p,absolute_au(lab.camera.global_position),lab.camera)
@@ -132,7 +133,7 @@ func peri_sun() -> void:
 		ck(is_equal_approx(radius("太阳"),rs[0]),"undo restores the same view's original solar size")
 		# Move back close for credible Float32 camera resolution and inspect the
 		# actual black-hole subject by name, even when its horizon is subpixel in overview.
-		move("尺度黑洞", offset(at,[1.0,0.0,0.0],0.045))
+		move("尺度黑洞", offset(at,[1.0,0.0,0.0],0.09))
 		app.submit_chat("/聚焦 尺度黑洞"); app.submit_chat("/跳过"); lab.update_camera()
 		var node:MeshInstance3D=lab.bodies_visual[slot("尺度黑洞")]
 		var eye:Camera3D=lab.camera

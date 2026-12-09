@@ -34,7 +34,7 @@ func run():
 	app.local_command("/黑洞演示")
 	check("3-body initial conditions, live solver, no seeded event", app.sim.bodies.size()==3 and not app.sim.paused and app.sim.events.is_empty() and is_equal_approx(Sim.distance64(app.sim.bodies[0].p,app.sim.bodies[1].p),1.0))
 	app.local_command("/黑洞状态 演示黑洞")
-	check("status uses measured horizon and centre distance, not rendered ring","真实" in app.transcript.get_parsed_text() and "中心距 1.0 AU" in app.transcript.get_parsed_text() and "0 次捕获" in app.transcript.get_parsed_text(),app.transcript.get_parsed_text().right(260))
+	check("status uses measured black ball and centre distance, not rendered ring","真实" in app.transcript.get_parsed_text() and "中心距 1.0 AU" in app.transcript.get_parsed_text() and "0 次捕获" in app.transcript.get_parsed_text(),app.transcript.get_parsed_text().right(260))
 	var uid: int=app.sim.bodies[0].uid
 	var old_p: float=app.sim.bodies[2].m*app.sim.bodies[2].v[0]
 	var outer_min:=INF
@@ -64,9 +64,12 @@ func run():
 	check("single undo restores exact previous sandbox and original rate",app.sim.snapshot()==prior and app.undo_stack.size()==depth)
 	var rs:=Sim.schwarzschild_radius_au(10)
 	var hit:=fast_trial(0.0)
-	var miss:=fast_trial(60*rs)
+	# The flyby body is a point (physical_radius 0), so the ball alone sets
+	# the threshold: 0.06 AU is just outside the 0.056 AU black ball. The old
+	# 60*Rs offset (1.8e-5 AU) is deep inside the ball under the new rule.
+	var miss:=fast_trial(0.06)
 	check("fast approach from outside: positive swept capture with mass and momentum",hit.n==1 and hit.events==1 and not hit.paused and hit.px_error<1e-10 and absf(hit.mass-10.000003)<1e-12,hit)
-	check("fast off-axis flyby crossing rendered ring is not captured",miss.n==2 and miss.events==0 and not miss.paused and miss.distance>60*rs,miss)
+	check("fast off-axis flyby outside the black ball is not captured",miss.n==2 and miss.events==0 and not miss.paused and miss.distance>0.056,miss)
 	var twin:=Sim.new(); twin.reset()
 	twin.bodies=[planet(1,"A",10,[0.,0.,0.],[0.,0.,0.],"black_hole"),planet(2,"B",10,[2.1*rs,0.,0.],[-10.,0.,0.],"black_hole")]
 	twin.step(1e-10)

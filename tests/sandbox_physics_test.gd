@@ -139,11 +139,14 @@ func _initialize() -> void:
 	ck("extreme head-on contact still produces exactly one merge and no ejecta",sim.events.size()==1 and sim.bodies.size()==1 and sim.events[0].type=="merge" and not sim.events[0].has("fragment_details"))
 	sim.reset("orbit")
 	var rs := Sim.schwarzschild_radius_au(1e4)
-	sim.bodies = [entity(11,"BH",1e4,0,0,rs,"black_hole"),entity(12,"P",1e-9,2*rs,-100.0,0.0)]
+	# The old 2*Rs probe sat deep inside the 0.08 AU black ball (draw 0.2):
+	# under the 2026-12-09 rule its premise is inverted, so the probe now
+	# starts just outside the ball instead.
+	sim.bodies = [entity(11,"BH",1e4,0,0,rs,"black_hole"),entity(12,"P",1e-9,0.081,-100.0,0.0)]
 	sim.step(1e-12)
-	ck("point probe with oversized display mesh does not falsely trigger BH capture", sim.bodies.size()==2 and sim.events.is_empty(), rs)
-	sim.step(3e-8)
-	ck("falling center crosses horizon, BH remains and grows", sim.step_issue.is_empty() and sim.bodies.size()==1 and sim.bodies[0].uid==11 and sim.events.size()==1 and sim.events[0].type=="capture" and sim.bodies[0].physical_radius == Sim.schwarzschild_radius_au(sim.bodies[0].m), sim.events)
+	ck("point probe just outside the black ball does not falsely trigger BH capture", sim.bodies.size()==2 and sim.events.is_empty(), rs)
+	sim.step(3e-5)
+	ck("falling centre touches the black ball, BH remains and grows", sim.step_issue.is_empty() and sim.bodies.size()==1 and sim.bodies[0].uid==11 and sim.events.size()==1 and sim.events[0].type=="capture" and sim.bodies[0].physical_radius == Sim.schwarzschild_radius_au(sim.bodies[0].m), sim.events)
 	sim.reset("orbit")
 	sim.bodies = [entity(0,"A",1.0,0,0,1e-6,"star"),entity(1,"B",2.0,2,0,1e-6,"star"),entity(2,"P",1e-12,1,0,1e-6)]
 	var accel: Array = sim.accelerations()

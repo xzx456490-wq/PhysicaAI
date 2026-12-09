@@ -21,7 +21,11 @@ func ck(ok: bool, desc: String, info = null):
 func fixture(distance: float, tangent: float) -> void:
 	app.create_experiment("orbit")
 	app.sim.bodies.clear()
-	var bh := S.body("潮汐验收黑洞",HOLE,[anchor_au,0.,0.],[0.,0.,0.],0.14)
+	# Small draw radius (0.0001): the black ball (4e-5 AU) stays smaller than
+	# Rt (0.0064 AU) so the 0.01 AU passes and the 0.001 AU release can still
+	# disrupt first. With the default draw (0.14 -> ball 0.056 AU) every
+	# fixture below would be captured by the ball before reaching Rt.
+	var bh := S.body("潮汐验收黑洞",HOLE,[anchor_au,0.,0.],[0.,0.,0.],0.0001)
 	bh.merge({"kind":"black_hole","physical_radius":S.schwarzschild_radius_au(HOLE),"uid":app.sim.allocate_uid()})
 	var p := S.body("水星类天体",M,[anchor_au+distance,0.0,0.0],[0.0,0.0,tangent],0.085)
 	p.merge({"kind":"planet","physical_radius":R,"uid":app.sim.allocate_uid()})
@@ -94,7 +98,7 @@ func run():
 	integrate(1e-10,1)
 	var event: Dictionary={} if app.sim.events.is_empty() else app.sim.events[0]
 	var event_is_tidal: bool=event.get("cause","")=="tidal_disruption" and event.get("type","")=="fragment"
-	ck(event_is_tidal and int(event.get("removed_uid",-1))==unbroken_uid and app.sim.time>=initial_epoch,"actual close release disrupts the whole object outside the horizon",event.get("cause","none"))
+	ck(event_is_tidal and int(event.get("removed_uid",-1))==unbroken_uid and app.sim.time>=initial_epoch,"actual close release disrupts the whole object outside the black ball",event.get("cause","none"))
 	if not event_is_tidal:
 		quit(1); return
 	var mass := 0.0
@@ -108,7 +112,7 @@ func run():
 		"new tidal event uses a dust cue but neither false horizon animation nor impact flash")
 	app.local_command("/黑洞状态 潮汐验收黑洞")
 	var status: String=app.transcript.get_parsed_text()
-	ck("潮汐" in status and "0 次捕获" in status,"actual status command distinguishes tide from zero horizon captures")
+	ck("潮汐" in status and "0 次捕获" in status,"actual status command distinguishes tide from zero black-ball captures")
 	app.transcript.hide()
 	app.prompt_box.release_focus()
 	var frozen: Dictionary=app.sim.snapshot()
@@ -150,7 +154,7 @@ func run():
 	fixture(rs*0.8,0.0)
 	integrate(1e-13,1)
 	ck(app.sim.events.size()==1 and app.sim.events[0].type=="capture" and app.sim.bodies.size()==1
-		and absf(app.sim.bodies[0].m-(HOLE+M))<1e-12,"a centre inside the Schwarzschild boundary really captures and increases mass")
-	ck(active("TidalDebrisStream_*").is_empty() and active("CaptureInfall*").size()==1,"horizon keeps its separate visible capture cue")
+		and absf(app.sim.bodies[0].m-(HOLE+M))<1e-12,"a centre inside the black ball really captures and increases mass")
+	ck(active("TidalDebrisStream_*").is_empty() and active("CaptureInfall*").size()==1,"black ball keeps its separate visible capture cue")
 	if draws>0: print("TIDAL_NATIVE_DRAWS=",draws)
 	quit(1 if failures else 0)

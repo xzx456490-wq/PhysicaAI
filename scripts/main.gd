@@ -543,7 +543,7 @@ func summarize(result: Dictionary, tool: String = "") -> String:
 	if tool == "list_objects": return summarize_solar_list(result.get("objects", []))
 	if tool == "modify_property" and result.has("edit_collision") and not (result.edit_collision as Dictionary).is_empty():
 		var c: Dictionary = result.edit_collision
-		var what: String = {"merge": "已碰撞合并", "capture": "已跨入视界，确认吞入", "fragment": "潮汐撕裂，未计为吞入", "surface_transit": "已接触天体表面"}.get(String(c.get("type", "")), "已碰撞")
+		var what: String = {"merge": "已碰撞合并", "capture": "已碰到黑球，确认吞入", "fragment": "潮汐撕裂，未计为吞入", "surface_transit": "已接触天体表面"}.get(String(c.get("type", "")), "已碰撞")
 		# Merge/capture/fragment name the absorbed body; a surface transit
 		# absorbs nothing, so name the body that touched the surface.
 		var who := String(c.get("removed", ""))
@@ -555,7 +555,7 @@ func summarize(result: Dictionary, tool: String = "") -> String:
 		var body: Dictionary = result.get("object", result.get("removed", {}))
 		if not body.is_empty():
 			if tool == "spawn_object" and body.kind == "black_hole":
-				return "已添加 %s。亮盘不等于捕获范围，中心穿过真实阈值才计入。/黑洞状态 %s 可查看；/黑洞演示 可对比直落与绕行。" % [solar_object_line(body),body.name]
+				return "已添加 %s。碰到黑色球体即吞噬，亮盘是示意、不是吞并边界。/黑洞状态 %s 可查看；/黑洞演示 可对比直落与绕行。" % [solar_object_line(body),body.name]
 			return "%s%s\n可用 /撤销 恢复到操作前。" % ["已添加 " if tool == "spawn_object" else "已移除 ", solar_object_line(body)]
 	if result.has("mode") and result.has("objects"):
 		return "当前实验：%s。" % TITLES.get(result.mode, result.mode)
@@ -674,7 +674,7 @@ func local_command(text: String) -> void:
 			close_collision_replay()
 		"/帮助":
 			if solar_only:
-				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n明确的修改直接应用，/撤销 恢复上一步；多项操作可用 /批量修改。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/速度矢量 月球 地球（或先点选后只输参照天体；关闭：/速度矢量 关闭）。\n/第三体引力 月球 地球：瞬时差分引力，不预测。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/小行星带 [斜视|俯视|近景]：程序化主带景观，不是 N 体名单。\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看视界、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/撞击演示：直接切换到三天体合并碰撞现场，/撤销 返回。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键可主动解锁并平移；自由视角可双指平移。滚轮或捏合缩放，保持当前跟随。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
+				log_message("太阳系操作", "离线可用（配置模型后也可自然语言操作）。\n明确的修改直接应用，/撤销 恢复上一步；多项操作可用 /批量修改。\n/同框 地球 月球  ·  /瞄准 木星 地球。\n/速度矢量 月球 地球（或先点选后只输参照天体；关闭：/速度矢量 关闭）。\n/第三体引力 月球 地球：瞬时差分引力，不预测。\n/碰撞时间线  ·  /碰撞详情 1  ·  /回看 1 前 或 后  ·  /返回现场。\n/地月 同屏看地球和月球  ·  /聚焦 月球 单独近看\n/小行星带 [斜视|俯视|近景]：程序化主带景观，不是 N 体名单。\n/天体 显示清单  ·  /移除 天体名\n/体积 太阳 1/10  ·  /半径 地球 6000（公里）\n默认保持密度，质量和引力同步变化；显式追加“保质量”可只改大小。\n/添加 添加测试天体  ·  /添加 卫星 试验卫星\n完整添加：/添加 行星 试验行星 3e-6 2 0 0 0 0 4.4\n按类别、名称、质量（太阳质量）、位置 XYZ（AU）、速度 XYZ（AU/年）；可追加半径（公里）。类别：恒星、行星、卫星、黑洞。\n/黑洞状态 [名称]：查看黑球、最近天体和捕获记录。/黑洞演示：对比直落与绕行。\n/撞击演示：直接切换到三天体合并碰撞现场，/撤销 返回。\n单击选中，双击或 F 聚焦。拖动旋转，Shift＋拖动、中键可主动解锁并平移；自由视角可双指平移。滚轮或捏合缩放，保持当前跟随。H 或 /总览 回总览，Esc 先收聊天再退出跟随，暂停后 Alt＋拖动编辑位置。\n/暂停  /继续  /重置  /撤销  /速度 0.1–4（正常太阳系 1×：每现实秒推进 3 个模拟日）  /近轨 黄昏  /日缘  /解锁\n/图表 能量|速度|距离  /数据  /画质 节能|高|超高  /对照 5 0.00001\n/保存 名称  /载入 名称  /存档  /报告  /连接 完整地址 模型ID  /密钥  /清除密钥  /取消")
 				return
 			log_message("Physica", "离线本地命令（明确执行工具，不冒充模型）：\n/实验 轨道|三体|刚体|洛伦兹|双摆\n/暂停  /继续  /重置  /撤销  /速度 0.1–4  /重力 1.62\n/参数 rho 28  /添加  /数据  /图表 能量|速度|距离\n/画质 节能|高|超高  /聚焦 地球|土星|太阳  /近轨 [地球|黄昏|太阳]  /日缘  /总览  /跳过\n/对照 5 0.00001  /保存 名称  /载入 名称  /存档  /报告\n/连接 完整chat/completions地址 模型ID  /密钥  /清除密钥  /取消\n/工具 {\"name\":\"modify_property\",\"arguments\":{\"id\":0,\"property\":\"mass\",\"value\":2}}\n\n撤销：恢复最近 8 次实验改动前的现场（含载入）；不改磁盘文件，查询和镜头不占步数。\n右键旋转、中键平移、滚轮缩放；空格暂停、R重置、F11全屏；暂停后可点选并拖动物体。Enter聚焦聊天，Tab展开/收起，Esc退出输入或跳过镜头。所有控件只在底部此聊天框内。")
 		"/实验":
@@ -878,7 +878,7 @@ func start_impact_demo(black_hole := false) -> void:
 	if not lab.impact_demo_view([center.x, center.y, center.z], width, 0.25): lab.overview()
 	commit_undo(before)
 	if black_hole:
-		log_message(title,"10 太阳质量的黑洞。直落质点从 1 AU 处静止释放（仅测试中心跨越视界，不是完整地球），绕行行星从 1.5 AU 处获得切向速度；此后完全由积分决定。/黑洞状态 查询真实中心距与视界，/撤销 返回原现场。普通有限半径天体还会发生近似潮汐解体，碎流不等于已吞入。")
+		log_message(title,"10 太阳质量的黑洞。直落质点从 1 AU 处静止释放（仅测试落入黑球，不是完整地球），绕行行星从 1.5 AU 处获得切向速度；此后完全由积分决定。/黑洞状态 查询真实中心距与黑球，/撤销 返回原现场。普通有限半径天体还会发生近似潮汐解体，碎流碰到黑球才算吞入。")
 		return
 	log_message("撞击演示", "已开始三颗假想天体的演示（%s× 慢动作），不是现实天体或实际天文预测。真接触时短闪，两个天体合并成一个，不生成碎片。只有合并体继续实算撞上下一目标，才产生第二次合并。Esc 收起聊天可完整看画面，/撤销 返回演示前的现场。" % solar_scalar(sim.time_scale))
 
@@ -894,7 +894,8 @@ func show_black_hole_status(label: String) -> void:
 		return
 	var hole: Dictionary = holes[0]
 	var rs := Simulation.schwarzschild_radius_au(hole.m)
-	var lines := PackedStringArray(["%s：质量 %s M☉，视界半径 %s km。亮盘是示意，不是吞并边界。"%[hole.name,solar_scalar(hole.m),solar_scalar(rs*Router.AU_KM)]])
+	var ball := Simulation.black_ball_radius_au(hole)
+	var lines := PackedStringArray(["%s：质量 %s M☉，黑球半径 %s km（真实视界半径 %s km）。碰到黑球即吞噬，亮盘是示意、不是吞并边界。"%[hole.name,solar_scalar(hole.m),solar_scalar(ball*Router.AU_KM),solar_scalar(rs*Router.AU_KM)]])
 	var closest: Dictionary = {}
 	var r := INF
 	for b in sim.bodies:
@@ -904,10 +905,11 @@ func show_black_hole_status(label: String) -> void:
 			r = d
 			closest = b
 	if not closest.is_empty():
-		var limit := rs + (Simulation.schwarzschild_radius_au(closest.m) if closest.kind == "black_hole" else 0.0)
-		lines.append("距它最近的是%s：中心距 %s AU，约为捕获阈值的 %s 倍。"%[closest.name,solar_scalar(r),solar_scalar(r/limit)])
+		var limit := Simulation._contact(hole,closest)
+		var gap_km := (r-limit)*Router.AU_KM
+		lines.append("距它最近的是%s：中心距 %s AU，距黑球表面 %s km；碰到黑球即吞噬。"%[closest.name,solar_scalar(r),solar_scalar(gap_km)])
 		var tide := Simulation.tidal_radius_au(hole,closest)
-		if tide>rs: lines.append("该天体的估计潮汐解体半径 %s AU；进入可碎裂，不等于捕获。"%solar_scalar(tide))
+		if tide>ball: lines.append("该天体的估计潮汐解体半径 %s AU；进入可碎裂，碎流碰到黑球才算吞入。"%solar_scalar(tide))
 	var captures := 0
 	var disruptions := 0
 	for e in sim.events:

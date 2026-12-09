@@ -98,11 +98,13 @@ func black_hole() -> void:
 	ck(named("CaptureInfall*").is_empty(),"undo removes live capture presentation")
 
 	var rs := Sim.schwarzschild_radius_au(10.0)
+	# 0.06 AU is just outside the 0.056 AU black ball (draw 0.14). The old
+	# 60*Rs offset (1.8e-5 AU) is deep inside the ball under the new rule.
 	install([body("黑洞", 1, "black_hole", 10., rs, [0.,0.,0.], [0.,0.,0.]),
-		body("擦过质点",2,"body",3e-6,0.0,[-0.001,60*rs,0.],[9000.,0.,0.]) ])
+		body("擦过质点",2,"body",3e-6,0.0,[-0.001,0.06,0.],[9000.,0.,0.]) ])
 	aim(0,0.63,0.13)
 	integrate(1,3e-7/app.SOLAR_YEARS_PER_SECOND)
-	ck(app.sim.events.is_empty() and app.sim.bodies.size()==2 and named("CaptureInfall*").is_empty(), "fast pass through displayed disk extent must not show a capture")
+	ck(app.sim.events.is_empty() and app.sim.bodies.size()==2 and named("CaptureInfall*").is_empty(), "fast pass just outside the black ball must not show a capture")
 	await shot("capture_negative_flyby")
 
 func stellar_collision() -> void:

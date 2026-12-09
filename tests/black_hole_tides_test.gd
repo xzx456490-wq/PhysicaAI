@@ -11,7 +11,11 @@ func _initialize(): _run.call_deferred()
 func scene(separation:float, tangent:float, radius:=R):
 	var s:=S.new()
 	s.reset()
-	var h:=S.body("试验黑洞",10.0,[0.,0.,0.],[0.,0.,0.])
+	# Small draw radius (0.0001): the black ball (4e-5 AU) stays smaller than
+	# Rt (0.0064 AU) so tidal disruption can be observed first. With the
+	# default draw (0.1 -> ball 0.04 AU) every case below would be captured
+	# by the ball before reaching Rt, under the 2026-12-09 black-ball rule.
+	var h:=S.body("试验黑洞",10.0,[0.,0.,0.],[0.,0.,0.],0.0001)
 	h.merge({"uid":s.allocate_uid(),"kind":"black_hole","physical_radius":S.schwarzschild_radius_au(10.0)})
 	var p:=S.body("类水星",M,[separation,0.,0.],[0.,tangent,0.])
 	p.merge({"uid":s.allocate_uid(),"kind":"planet","physical_radius":radius})
@@ -28,7 +32,7 @@ func _run():
 	s.capture_collision_frames=true
 	var uid:int=s.bodies[1].uid
 	s.step(1e-10)
-	ck("actual tangential release 0.001 AU outside the horizon disrupts, not a capture", s.events.size()==1 and s.events[0].get("cause")=="tidal_disruption" and s.events[0].type=="fragment" and s.bodies.size()==3 and s.bodies[0].m==10.0 and not s.paused)
+	ck("actual tangential release 0.001 AU outside the black ball disrupts, not a capture", s.events.size()==1 and s.events[0].get("cause")=="tidal_disruption" and s.events[0].type=="fragment" and s.bodies.size()==3 and s.bodies[0].m==10.0 and not s.paused)
 	if s.events.is_empty(): quit(1); return
 	var e:Dictionary=s.events[0]
 	var total:=0.0;var px:=0.0;var py:=0.0
@@ -70,7 +74,7 @@ func _run():
 	s=scene(.007,0.)
 	s.bodies[1].v=[-9000.,0.,0.]
 	s.step(1e-7)
-	ck("inbound solver localizes first crossing to Roche boundary, not horizon",s.events.size()==1 and absf(float(s.events[0].separation_au)-rt)<1e-9 and s.events[0].time>0.0 and s.bodies[0].m==10.0,s.events[0].get("separation_au") if not s.events.is_empty() else null)
+	ck("inbound solver localizes first crossing to Roche boundary, not the black ball",s.events.size()==1 and absf(float(s.events[0].separation_au)-rt)<1e-9 and s.events[0].time>0.0 and s.bodies[0].m==10.0,s.events[0].get("separation_au") if not s.events.is_empty() else null)
 	# A second, radial trajectory allows the independently integrated parcels
 	# actually to cross later; this is not an assigned "accreted fraction".
 	s=scene(.001,0.)
@@ -92,7 +96,7 @@ func _run():
 	ck("slow outer tangential launch is not an escape: later tidal entry",not s.events.is_empty() and s.events[0].get("cause")=="tidal_disruption" and s.events[0].time>0. and absf(s.events[0].separation_au-rt)<1e-8)
 	s=scene(.5*rs,0.)
 	s.step(1e-15)
-	ck("seeded actual horizon penetration takes precedence and conserves mass",s.events.size()==1 and s.events[0].type=="capture" and s.bodies.size()==1 and absf(s.bodies[0].m-10.-M)<1e-14)
+	ck("seeded actual black-ball penetration takes precedence and conserves mass",s.events.size()==1 and s.events[0].type=="capture" and s.bodies.size()==1 and absf(s.bodies[0].m-10.-M)<1e-14)
 	s=scene(.001,20.)
 	s.collision_mode="ignore"
 	s.step(1e-9)

@@ -87,13 +87,13 @@ func run() -> void:
 	check("historical capture not replayed as a fresh one",marks().is_empty())
 	app.local_command("/撤销")
 	check("undo clears all effects and restores original system",marks().is_empty() and app.sim.events.is_empty())
-	# Fast centre crossing the depicted disc but missing the physical horizon:
-	# use the existing physics regression's offset and then sync the real renderer.
+	# Fast flyby just outside the black ball: use an offset outside the ball
+	# (0.06 AU vs the 0.056 AU ball, draw 0.14). The old 60*Rs offset
+	# (1.8e-5 AU) is deep inside the ball under the new rule.
 	app.local_command("/黑洞演示 确认")
 	var hole: Dictionary = app.sim.bodies[0]
 	var near_miss: Dictionary = app.sim.bodies[1]
-	var rs := Sim.schwarzschild_radius_au(hole.m)
-	near_miss.p=[-0.001,60.0*rs,0.0]
+	near_miss.p=[-0.001,0.06,0.0]
 	near_miss.v=[9000.0,0.0,0.0]
 	app.sim.bodies=[hole, near_miss]
 	app.lab.rebuild_visuals()

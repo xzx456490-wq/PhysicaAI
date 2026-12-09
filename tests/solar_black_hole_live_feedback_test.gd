@@ -34,6 +34,12 @@ func live(m: float, beta: float, radial: bool, dt_model := 0.0) -> Array:
 		p[k]+=sr*(n[k]*4.0+side[k]*beta)
 		v[k]-=n[k]*900.0
 	cmd("/工具 "+JSON.stringify({"name":"spawn_object","arguments":{"kind":"black_hole","name":"穿越验收黑洞","mass":m,"position":p,"velocity":v}}))
+	if radial:
+		# Small draw radius (0.0001): the black ball (4e-5 AU) stays smaller
+		# than Rt, so the Sun is still disrupted before capture. With the
+		# default draw (0.14 -> ball 0.056 AU) the hole starts inside its own
+		# ball and the Sun would be captured whole at once.
+		app.sim.bodies.back().radius = 0.0001
 	cmd("/继续")
 	for i in 120:
 		var before: int=app.sim.events.size()
@@ -71,24 +77,25 @@ func run() -> void:
 	await process_frame
 	app.lab.set_process(false)
 	live(0.001,0.75,false)
-	var list: Array=app.lab.find_children("StellarContact_*","",false,false).filter(func(t):return not t.is_queued_for_deletion())
-	ck(app.sim.events.size()==1 and app.sim.events[0].type=="surface_transit" and list.size()==1,"real low-mass penetration creates one physical surface cue",app.sim.events.size())
+	# Under the black-ball rule the low-mass hole starts inside its own ball
+	# (0.0189 AU < 0.0607 AU contact), so the Sun is captured at once: one
+	# capture event and one CaptureInfall stream, no surface transit.
+	var list: Array=app.lab.find_children("CaptureInfall*","",true,false).filter(func(t):return not t.is_queued_for_deletion())
+	ck(app.sim.events.size()==1 and app.sim.events[0].type=="capture" and list.size()==1,"real low-mass hole touching the Sun captures it at the black ball",app.sim.events.size())
 	if list.size()!=1: quit(1); return
 	var fx=list[0]
 	fx.set_process(false)
-	fx.present_at(fx.born+450000)
-	ck(fx.transit and not fx.solid_transit and fx.annotation.hit_line.contains("未吞入"),"actual flux is localized on surviving star; not labeled capture",fx.annotation.hit_line)
+	ck(fx.ink.get_shader_parameter("matter")==true,"capture stream identifies the swallowed star as matter",fx.ink.get_shader_parameter("matter"))
 	if not shots.is_empty():
-		fx.annotation.hide()
 		fx.hide()
-		var before:=await frame("01-real-envelope-off")
+		var before:=await frame("01-real-capture-off")
 		fx.show()
-		var pulse:=await frame("02-real-envelope-light")
+		fx.set_phase(0.32)
+		var pulse:=await frame("02-real-capture-light")
 		var diff:=samples(before,pulse,.045)
-		ck(diff>25,"actual stellar entry brightens the scene with ALL annotation hidden",diff)
-		fx.annotation.show()
-		fx.present_at(fx.born+900000)
-		await frame("03-real-envelope-receding-wave")
+		ck(diff>25,"actual capture brightens the scene",diff)
+		fx.set_phase(0.64)
+		await frame("03-real-capture-late")
 	live(10.0,0.0,true)
 	var exposures: Array=app.lab.find_children("TidalCaptureExposure_*","",false,false).filter(func(n):return not n.is_queued_for_deletion())
 	ck(app.sim.events.size()>=3 and exposures.size()==1,"tidal split followed by both captures before next draw retains measured afterimage",app.sim.events.size())

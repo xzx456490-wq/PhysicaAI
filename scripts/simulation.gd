@@ -162,12 +162,32 @@ func _migrate_bodies() -> void:
 static func _bh(b: Dictionary) -> bool:
 	return b.get("kind", "") == "black_hole"
 
+# The picture rule the user settled on (2026-12-09): a body is swallowed when it
+# touches the black ball drawn on screen, not when its centre crosses the
+# Schwarzschild radius. The ball is the author's draw radius in world units,
+# capped at HOLE_PORTRAIT_LIMIT, in the same units the renderer draws it:
+# mesh radius = body.radius * 2.0, WORLD_PER_AU = 5.0. The accretion disk is
+# a separate, much larger quad and is NOT part of the ball. The solver reads
+# only this body-dict value, never live render state.
+# A zero-radius tidal parcel is a point: it is captured when its centre
+# reaches the ball surface. A tiny hole still swallows a whole star on
+# contact; that is the rule as decided, not an exception.
+static func black_ball_radius_au(b: Dictionary) -> float:
+	if not _bh(b):
+		return 0.0
+	var draw: float = clampf(float(b.get("radius", 0.0)), 0.0001, 10.0)
+	return minf(draw * 2.0, 0.40) / 5.0
+
 static func _contact(a: Dictionary, b: Dictionary) -> float:
 	var x := _bh(a)
 	var y := _bh(b)
 	if x or y:
-		# Capture of the partner's CENTER, not its exaggerated visual mesh or Roche radius.
-		return (schwarzschild_radius_au(a.m) if x else 0.0) + (schwarzschild_radius_au(b.m) if y else 0.0)
+		# Black-ball surface contact: the hole's drawn ball plus the partner's
+		# true physical radius (0 for a tidal parcel, so its centre must
+		# reach the ball). This replaces centre-crosses-Rs capture.
+		var ball := (black_ball_radius_au(a) if x else 0.0) + (black_ball_radius_au(b) if y else 0.0)
+		var matter := (0.0 if x else float(a.get("physical_radius", 0.0))) + (0.0 if y else float(b.get("physical_radius", 0.0)))
+		return ball + matter
 	return float(a.get("physical_radius", 0.0)) + float(b.get("physical_radius", 0.0))
 
 # Newtonian single-passage estimate for a self-gravitating extended target;
@@ -181,9 +201,11 @@ static func tidal_radius_au(a: Dictionary, b: Dictionary) -> float:
 	if r <= 0.0: return 0.0
 	return r * pow(float(hole.m), 1.0/3.0) / pow(float(body_.m), 1.0/3.0)
 
-# Rs captures a centre, Rt disrupts a self-gravitating body, Rbody+Rs
-# marks actual first surface contact. A sub-stellar hole can enter a star's
-# envelope without swallowing the whole star. Gas drag/accretion is not solved.
+# Rs is the true horizon (kept for reporting), Rt disrupts a self-gravitating
+# body, Rbody+Rs marks actual first surface contact. Under the black-ball rule
+# (2026-12-09) the envelope sphere always lies inside the capture sphere, so
+# a live pair never records a surface transit any more; this function only
+# validates events recorded by older versions. Gas drag/accretion is not solved.
 static func material_surface_au(a: Dictionary, b: Dictionary) -> float:
 	if _bh(a)==_bh(b): return 0.0
 	var hole:Dictionary = a if _bh(a) else b
@@ -194,6 +216,9 @@ static func material_surface_au(a: Dictionary, b: Dictionary) -> float:
 static func _transit_key(a: Dictionary, b: Dictionary) -> String:
 	return "%d:%d" % [mini(int(a.uid),int(b.uid)), maxi(int(a.uid),int(b.uid))]
 
+# No live caller under the black-ball rule (2026-12-09): a pair reaching the
+# envelope is already captured by the ball. Kept so saves recorded by older
+# versions still restore, validate and describe their surface transits.
 func _surface_transit(i:int,j:int,event_time:float) -> void:
 	var a:Dictionary=bodies[i]; var b:Dictionary=bodies[j]
 	var hole:Dictionary=a if _bh(a) else b
@@ -250,7 +275,8 @@ func _disrupt(i: int, j: int, event_time: float) -> void:
 		var piece := body("潮汐碎流#%d"%id,0.5*float(old.m),pos,old.v,clampf(float(old.radius)*pow(0.5,1.0/3.0),1e-4,10.0))
 		# A parcel represents disrupted material, not another intact little
 		# planet of normal density. Its physical extent is unresolved, and it
-		# still exerts gravity and is captured only by the centre-crossing rule.
+		# still exerts gravity; as a point (physical_radius 0) it is captured
+		# when its centre reaches the black ball.
 		piece.merge({"uid":id,"kind":"asteroid","physical_radius":0.0,"last_impact_id":_next_event,"impact_generation":generation})
 		if ids.is_empty(): bodies[index]=piece
 		else: bodies.append(piece)
@@ -319,7 +345,7 @@ func _merge(i: int, j: int, event_time: float) -> void:
 	var coupled := impact_energy * (0.15 + 0.85 * incidence)
 	var contact_position: Array = []
 	for k in 3:
-		contact_position.append(a.p[k] + normal[k] * (schwarzschild_radius_au(a.m) if capture else r_before))
+		contact_position.append(a.p[k] + normal[k] * (black_ball_radius_au(a) if capture else r_before))
 	var new_draw: float = a.radius
 	if capture:
 		# Match the mass-edit path: horizon and its depicted size grow with mass.
@@ -382,8 +408,8 @@ func _valid_orbit_state() -> bool:
 # relocation, not integrated motion, so it never passes through that check:
 # dragging Mercury across Earth used to overwrite p and lose the crossing.
 # These two functions route an edit through the SAME thresholds the
-# integrator uses (material contact, tidal radius, stellar-envelope surface),
-# so an edit cannot do what the physics would forbid.
+# integrator uses (material contact, tidal radius), so an edit cannot do
+# what the physics would forbid.
 # Paused vs running: the settlement is identical in both cases and invents no
 # energy. The body is moved to the crossing point, its velocity is left
 # untouched, and the settlement conserves mass and momentum from the bodies'
@@ -405,10 +431,9 @@ func sweep_move(index: int, from_p: Array, to_p: Array) -> Dictionary:
 		var tide := tidal_radius_au(self_b, other)
 		var r := maxf(material, tide)
 		var kind := "tide" if tide > material else "merge"
-		var surface := material_surface_au(self_b, other) if tide > 0.0 else 0.0
-		if surface > r and not _surface_transits.has(_transit_key(self_b, other)):
-			r = surface
-			kind = "envelope"
+		# No envelope branch: under the black-ball rule the envelope sphere
+		# (R + Rs) always lies inside the capture sphere (R + black ball),
+		# so an edit crossing the envelope is already a capture crossing.
 		if r <= 0.0: continue
 		# Segment-sphere in the relative frame: rel(t) = s + t*u with
 		# s = other - from, u = from - to. Same algebra as the integrator's
@@ -451,7 +476,6 @@ func apply_swept_edit(index: int, from_p: Array, to_p: Array) -> Dictionary:
 	var other := int(hit.other)
 	match String(hit.kind):
 		"tide": _disrupt(index, other, time)
-		"envelope": _surface_transit(index, other, time)
 		_: _merge(index, other, time)
 	return hit
 
@@ -460,7 +484,6 @@ func apply_swept_edit(index: int, from_p: Array, to_p: Array) -> Dictionary:
 func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 	var h := minf(remaining, 0.002)
 	var tidal_pair := Vector2i(-1,-1)
-	var envelope_pair:=Vector2i(-1,-1)
 	var deepest := -1.0
 	for i in bodies.size():
 		var a: Dictionary = bodies[i]
@@ -484,14 +507,10 @@ func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 						deepest = penetration
 						tidal_pair = Vector2i(i,j)
 				var boundary := maxf(contact,tide)
-				var surface:=material_surface_au(a,b) if tide>0.0 else 0.0
-				if surface>boundary and (r2<4.0*(surface*surface+softening*softening) or not _surface_transits.is_empty()):
-					var key:=_transit_key(a,b)
-					# Hysteresis re-arms the visual cue only; it never increases contact distance.
-					if r2>surface*surface*(1.0+1e-10): _surface_transits.erase(key)
-					if not _surface_transits.has(key):
-						if r2<=surface*surface: envelope_pair=Vector2i(i,j)
-						boundary=surface
+				# No envelope branch: under the black-ball rule the envelope
+				# sphere (R + Rs) always lies inside the capture sphere
+				# (R + black ball), so a pair inside the envelope is already
+				# merged by the contact check above, never recorded as a transit.
 				if boundary > 0.0 and r2 < 4.0 * (boundary * boundary + softening * softening):
 					near_pairs.append(Vector2i(i, j))
 			var eff2 := r2 + softening * softening
@@ -505,9 +524,6 @@ func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 				h = minf(h, 0.12 * sqrt(eff2 / vv))
 	if tidal_pair.x >= 0:
 		_disrupt(tidal_pair.x,tidal_pair.y,time)
-		return -1.0
-	if envelope_pair.x>=0:
-		_surface_transit(envelope_pair.x,envelope_pair.y,time)
 		return -1.0
 	return h
 
@@ -602,10 +618,9 @@ func _step_orbit(dt: float, live_tick := false) -> void:
 			var tide := tidal_radius_au(bodies[i],bodies[j])
 			var r := maxf(material,tide)
 			var kind:="tide" if tide>material else "merge"
-			var surface:=material_surface_au(bodies[i],bodies[j]) if tide>0.0 else 0.0
-			if surface>r and not _surface_transits.has(_transit_key(bodies[i],bodies[j])):
-				r=surface
-				kind="envelope"
+			# No envelope branch: under the black-ball rule the envelope sphere
+			# (R + Rs) always lies inside the capture sphere (R + black ball),
+			# so a crossing of the envelope is already a capture crossing.
 			if r <= 0.0: continue
 			var aa := 0.0
 			var bb := 0.0
@@ -631,8 +646,7 @@ func _step_orbit(dt: float, live_tick := false) -> void:
 					bodies[i].p[k] = lerpf(old_p[i][k], bodies[i].p[k], earliest)
 					bodies[i].v[k] = lerpf(old_v[i][k], bodies[i].v[k], earliest)
 			h *= earliest
-			if entry_kind=="envelope": _surface_transit(pair_i,pair_j,time+h)
-			elif entry_kind=="tide": _disrupt(pair_i,pair_j,time+h)
+			if entry_kind=="tide": _disrupt(pair_i,pair_j,time+h)
 			else: _merge(pair_i, pair_j, time + h)
 		time += h
 		remaining -= h

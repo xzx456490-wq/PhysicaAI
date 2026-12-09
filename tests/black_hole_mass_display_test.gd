@@ -109,12 +109,12 @@ func mercury_side_case(system_names: Array) -> void:
 	app.local_command("/暂停")
 	if not app.sim.events.is_empty():
 		var first: Dictionary = app.sim.events[0]
-		ck("same Mercury-side scene: only two actual tidal parcels replace Mercury, distant discs remain",
-			first.get("cause")=="tidal_disruption" and first.get("removed")=="水星" and id("水星")<0
-			and first.get("fragment_uids",[]).size()==2 and body(HOLE).m==10.0
+		ck("same Mercury-side scene: the grown ball swallows Mercury whole, distant discs remain",
+			first.get("type")=="capture" and first.get("removed")=="水星" and id("水星")<0
+			and absf(body(HOLE).m-10.0-1.66012e-7)<1e-9
 			and identical_radii(before,bodies_metrics(names)),app.sim.events.size())
 	else:
-		ck("same Mercury-side scene: real tide was not disabled",false)
+		ck("same Mercury-side scene: real capture was not disabled",false)
 	await screenshot("mercury-side-post-tide",system_names+[HOLE])
 
 func run() -> void:
@@ -174,19 +174,24 @@ func run() -> void:
 	cmd("/撤销")
 	ck("removing the giant test fixture by undo restores ordinary state",app.sim.snapshot()==earth_saved)
 
-	# Recreate the distinct real tide: put the actual Mercury outside the horizon,
-	# but inside its tide radius. Resuming the genuine solver retires only Mercury.
+	# Recreate the real consequence of the mass edit: put the actual Mercury
+	# inside the grown black ball. Resuming the genuine solver swallows only
+	# Mercury (with the old Rs rule this same placement disrupted it; the
+	# ball is now larger than Rt, so capture is the honest outcome).
 	var h := body(HOLE)
 	var incoming := body("水星")
 	var rt := S.tidal_radius_au(h,incoming)
 	var r_s: float = h.physical_radius
 	var ph: Array = h.p
 	var peripheral := [ph[0]+0.001,ph[1],ph[2]]
-	var changed := tool("modify_property",{"name":"水星","property":"position","value":peripheral})
+	# Set the velocity first: the position edit below swallows Mercury at the
+	# ball crossing, so a later edit by name would find no such body.
 	var moved_speed := tool("modify_property",{"name":"水星","property":"velocity","value":[0,20,0]})
-	ck("Mercury physically inside tide still uses the unchanged authoring radius at fixed camera",
+	var mercury_mesh_before := mesh_r("水星")
+	var changed := tool("modify_property",{"name":"水星","property":"position","value":peripheral})
+	ck("Mercury physically inside the black ball still uses the unchanged authoring radius at fixed camera",
 		changed.ok and moved_speed.ok and 0.001<rt and 0.001>r_s*1000.0
-		and is_equal_approx(mesh_r("水星"),float(original["水星"].world_radius)),
+		and is_equal_approx(mercury_mesh_before,float(original["水星"].world_radius)),
 		{"tide":rt,"horizon":r_s})
 	app.local_command("/继续")
 	app._physics_process(1e-10/app.SOLAR_YEARS_PER_SECOND)
@@ -194,13 +199,13 @@ func run() -> void:
 	var e: Dictionary = app.sim.events.front() if not app.sim.events.is_empty() else {}
 	var survivors := original.duplicate()
 	survivors.erase("水星")
-	ck("real tidal event creates two live parcels, neither counted as a capture; unrelated bodies still normal",
-		e.get("cause")=="tidal_disruption" and e.get("removed")=="水星" and e.get("fragment_uids",[]).size()==2
-		and id("水星")<0 and body(HOLE).m==10.0 and identical_radii(survivors,bodies_metrics(system_names)),
-		{"event":e.get("cause"),"planet_exists":id("水星")>=0,"hole_mass":body(HOLE).m,"locked":lab.capture_scale_policy()})
+	ck("real capture consumes Mercury whole, not a tide; unrelated bodies still normal",
+		e.get("type")=="capture" and e.get("removed")=="水星"
+		and id("水星")<0 and absf(body(HOLE).m-10.0-1.66012e-7)<1e-9 and identical_radii(survivors,bodies_metrics(system_names)),
+		{"event":e.get("type"),"planet_exists":id("水星")>=0,"hole_mass":body(HOLE).m,"locked":lab.capture_scale_policy()})
 	await screenshot("only-real-tidal-body-removed",subjects)
 
-	# Real center inside the horizon; capture takes priority over tidal display.
+	# Real centre inside the black ball; capture takes priority over tidal display.
 	ph=body(HOLE).p
 	var probe := tool("spawn_object",{"kind":"planet","name":"确实越界的质点","position":[ph[0]+r_s*0.55,ph[1],ph[2]],
 		"velocity":body(HOLE).v.duplicate(),"mass":1e-10,"radius_km":0.1})
@@ -208,9 +213,9 @@ func run() -> void:
 	app._physics_process(1e-14/app.SOLAR_YEARS_PER_SECOND)
 	app.local_command("/暂停")
 	var last: Dictionary = app.sim.events.back() if not app.sim.events.is_empty() else {}
-	ck("genuine horizon capture still consumes exactly its crossing body, not unconnected planets",
+	ck("genuine black-ball capture still consumes exactly its crossing body, not unconnected planets",
 		probe.ok and last.get("type")=="capture" and last.get("removed")=="确实越界的质点" and id("确实越界的质点")<0
-		and absf(float(body(HOLE).m)-10.0-1e-10)<1e-13 and identical_radii(survivors,bodies_metrics(system_names))
+		and absf(float(body(HOLE).m)-10.0-1.66012e-7-1e-10)<1e-9 and identical_radii(survivors,bodies_metrics(system_names))
 		and not get_nodes_in_group(&"live_capture_marks").is_empty(),
 		{"event":last.get("type"),"hole_mass":body(HOLE).m})
 

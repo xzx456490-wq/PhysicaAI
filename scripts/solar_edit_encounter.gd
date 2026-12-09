@@ -64,7 +64,7 @@ func _notice_new_events(now: int) -> bool:
 	elif e.get("type") == "surface_transit":
 		result = ("已接触恒星外层" if e.get("target_kind")=="star" else "已接触天体表面")+" · 未吞入"
 	else:
-		result = {"fragment":"已碰撞碎裂","merge":"已碰撞合并","capture":"已跨入视界，确认吞入"}.get(e.get("type"),"")
+		result = {"fragment":"已碰撞碎裂","merge":"已碰撞合并","capture":"已碰到黑球，确认吞入"}.get(e.get("type"),"")
 	if result.is_empty(): return false
 	_forget_pair()
 	status = "confirmed"
@@ -159,26 +159,20 @@ func refresh(force := false) -> void:
 	var ha := S._bh(a)
 	var hb := S._bh(b)
 	var hole := ha or hb
-	var label := ("双视界间距" if ha and hb else "目标中心距视界") if hole else "表面间距"
+	var label := ("双黑球间距" if ha and hb else "距黑球表面") if hole else "表面间距"
 	status = "separate" if gap_km > 0.0 else "overlap"
 	var clearance := _km(absf(gap_km))+" km" if gap_km != 0.0 else "0 km"
 	caption = "%s / %s · %s %s" % [a.name,b.name,label,clearance if gap_km >= 0.0 else "−"+clearance]
-	var star_hole: bool = (ha and b.get("kind")=="star") or (hb and a.get("kind")=="star")
-	var surface := S.material_surface_au(a,b)
-	if surface > 0.0:
-		var shell_gap := (d-surface)*AU_KM
-		caption += " · 外层间距 %s%s km" % ["−" if shell_gap<0.0 else "",_km(absf(shell_gap))]
 	if lab.sim.collision_mode != "merge":
 		detail = "碰撞结算已关闭"
 	elif status == "overlap":
-		detail = "暂停摆位 · 继续后结算" if lab.sim.paused else "已达物理阈值 · 待求解"
-	elif surface > 0.0 and d <= surface:
-		detail = ("已接触恒星外层" if star_hole else "已接触天体表面")+(" · 潮汐区" if d <= S.tidal_radius_au(a,b) else "")+" · 尚未吞入"
+		detail = ("已碰到黑球" if hole else "已达物理阈值")+(" · 暂停摆位，继续后结算" if lab.sim.paused else " · 待求解")
 	elif hole and d <= S.tidal_radius_au(a,b):
-		detail = "已入潮汐区 · 尚未吞入"
+		detail = "已入潮汐区 · 碰到黑球即吞噬"
 	else:
 		var outcome := "未吞入" if hole else "未碰撞"
 		detail = ("仅投影重合 · " if best_projection == 2 else ("亮盘是光 · " if best_projection == 1 else ""))+outcome
+		if hole: detail += " · 碰到黑球即吞噬"
 		if lab.sim.paused: detail += " · 暂停摆位"
 	var exact_a := float(a.get("physical_radius",0.0))*float(lab.WORLD_PER_AU)
 	var exact_b := float(b.get("physical_radius",0.0))*float(lab.WORLD_PER_AU)
@@ -189,8 +183,9 @@ func refresh(force := false) -> void:
 	# physically separate: ask the lab to draw the true-scale rings + gap
 	# line. Only for the edited pair: at overview the Sun's disc overlaps
 	# every planet, and ringing all of them would clutter the scene. Black-
-	# hole pairs are excluded: a horizon has no material surface to ring, and
-	# their overlap is already handled by optical depth.
+	# hole pairs are excluded: the capture boundary is the black ball itself
+	# (its clearance is written in this ruler's caption), and their overlap
+	# is already handled by optical depth.
 	ghost_wanted = status == "separate" and best_projection == 2 and not hole and exact_a > 0.0 and exact_b > 0.0 and (edited == pair.x or edited == pair.y)
 	if ghost_wanted:
 		detail += " · 真实尺寸虚影已显示"
