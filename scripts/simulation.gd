@@ -376,6 +376,85 @@ func _valid_orbit_state() -> bool:
 				return false
 	return true
 
+# --- Swept manual edits: a relocation must not bypass collision. ---
+# The integrator's chord check (in _step_orbit) already resolves crossings
+# that happen while time advances. A manual position edit is an instantaneous
+# relocation, not integrated motion, so it never passes through that check:
+# dragging Mercury across Earth used to overwrite p and lose the crossing.
+# These two functions route an edit through the SAME thresholds the
+# integrator uses (material contact, tidal radius, stellar-envelope surface),
+# so an edit cannot do what the physics would forbid.
+# Paused vs running: the settlement is identical in both cases and invents no
+# energy. The body is moved to the crossing point, its velocity is left
+# untouched, and the settlement conserves mass and momentum from the bodies'
+# current velocities. Time never advances for an edit. A paused placement
+# therefore collides at once instead of being parked overlapping until resume.
+# Idea borrowed from REBOUND (hannorein/rebound, GPL-3.0,
+# https://github.com/hannorein/rebound): every relocation is checked against
+# the existing contact test, and a crossing is resolved with the same
+# merge/tidal/capture routines as integrated motion. Only the idea is borrowed;
+# the implementation below is original and follows this file's conventions.
+func sweep_move(index: int, from_p: Array, to_p: Array) -> Dictionary:
+	var self_b: Dictionary = bodies[index]
+	var earliest := 1.0
+	var hit := {}
+	for j in bodies.size():
+		if j == index: continue
+		var other: Dictionary = bodies[j]
+		var material := _contact(self_b, other)
+		var tide := tidal_radius_au(self_b, other)
+		var r := maxf(material, tide)
+		var kind := "tide" if tide > material else "merge"
+		var surface := material_surface_au(self_b, other) if tide > 0.0 else 0.0
+		if surface > r and not _surface_transits.has(_transit_key(self_b, other)):
+			r = surface
+			kind = "envelope"
+		if r <= 0.0: continue
+		# Segment-sphere in the relative frame: rel(t) = s + t*u with
+		# s = other - from, u = from - to. Same algebra as the integrator's
+		# chord check in _step_orbit.
+		var s := CollisionTimeline.delta(other.p, from_p)
+		var u := CollisionTimeline.delta(from_p, to_p)
+		var aa := _dot(u, u)
+		if aa <= 0.0: continue
+		var bb := _dot(s, u)
+		var cc := _dot(s, s) - r * r
+		if cc <= 0.0:
+			# Already inside the threshold sphere at the start: settle now.
+			if 0.0 < earliest:
+				earliest = 0.0
+				hit = {"other": j, "fraction": 0.0, "kind": kind}
+			continue
+		if bb >= 0.0: continue # Moving away; the segment cannot enter.
+		var disc := bb * bb - aa * cc
+		if disc < 0.0: continue
+		var frac := cc / (-bb + sqrt(disc))
+		if frac >= 0.0 and frac < earliest:
+			earliest = frac
+			hit = {"other": j, "fraction": frac, "kind": kind}
+	return hit
+
+# Move body `index` along from_p -> to_p and settle a crossed encounter at
+# the crossing point with the same routines the integrator calls. Returns the
+# hit dictionary from sweep_move ({} when nothing was crossed), so callers can
+# report the event. Never advances time or changes velocities.
+func apply_swept_edit(index: int, from_p: Array, to_p: Array) -> Dictionary:
+	var hit := sweep_move(index, from_p, to_p)
+	if hit.is_empty():
+		bodies[index].p = to_p.duplicate()
+		return hit
+	var f := float(hit.fraction)
+	var at: Array = []
+	for k in 3:
+		at.append(lerpf(float(from_p[k]), float(to_p[k]), f))
+	bodies[index].p = at
+	var other := int(hit.other)
+	match String(hit.kind):
+		"tide": _disrupt(index, other, time)
+		"envelope": _surface_transit(index, other, time)
+		_: _merge(index, other, time)
+	return hit
+
 # One pair scan simultaneously chooses the local step and checks for contact.
 # Capping by both r/v and sqrt(r³/GM) resolves fast fly-bys, not just circular orbits.
 func _orbital_slice(remaining: float, near_pairs: Array) -> float:

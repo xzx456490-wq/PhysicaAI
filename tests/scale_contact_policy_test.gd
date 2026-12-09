@@ -86,7 +86,7 @@ func peri_sun() -> void:
 	var fixed_radius:float=sun.physical_radius
 	var fixed_mass:float=sun.m
 	for j in 3:
-		var d:float=[0.045,0.008,0.045][j]
+		var d:float=[0.045,0.012,0.045][j]
 		var r: Dictionary=move("尺度黑洞",offset(at,[1.0,0.0,0.0],d),j==1)
 		ck(r.ok,"live direct "+("batch" if j==1 else "position")+" relocation "+str(j),null if r.ok else r)
 		lab.update_visuals(); lab.update_camera()
@@ -100,7 +100,11 @@ func peri_sun() -> void:
 		if not baseline and j==1:
 			lab.edit_encounter.refresh(true); app.refresh_encounter_hint()
 			var txt:String=app.encounter_hint.text
-			ck(app.encounter_hint.is_visible_in_tree() and "太阳" in txt and "尺度黑洞" in txt and "视界" in txt and "尚未吞入" in txt and absf(lab.edit_encounter.gap_km-gaps[-1])<3.0,"visible readout names real center–horizon gap inside tide zone without calling it capture",txt)
+			# 0.012 AU sits just outside the 10-solar-mass hole's 0.010 AU tidal
+			# radius for the Sun: close enough to overlap discs, far enough
+			# that the swept edit must NOT disrupt the Sun (a manual move to
+			# 0.008 AU would, correctly, tear it apart at the crossing).
+			ck(app.encounter_hint.is_visible_in_tree() and "太阳" in txt and "尺度黑洞" in txt and "视界" in txt and "未吞入" in txt and "确认吞入" not in txt and "已跨入视界" not in txt and absf(lab.edit_encounter.gap_km-gaps[-1])<3.0,"visible readout names real center–horizon gap close to the hole without calling it capture",txt)
 		if not baseline and j==0:
 			var node: MeshInstance3D = lab.bodies_visual[slot("尺度黑洞")]
 			var real_projection := pinhole(h.p,absolute_au(lab.camera.global_position),lab.camera)

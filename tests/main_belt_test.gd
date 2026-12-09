@@ -74,6 +74,49 @@ func run() -> void:
 	check(not belt.visible,"no illustrative belt in unrelated experiment")
 	sim.reset("orbit")
 	belt.sync(sim)
+	# P0-3: a 1-solar-mass black hole parked inside the belt must visibly
+	# perturb the rocks over 0.5 yr, against a no-hole Kepler control.
+	var control := []
+	var control0 := []
+	for i in total:
+		control.append(belt.sample_world(i, 0.5))
+		control0.append(belt.sample_world(i, 0.0))
+	var bh := Simulation.body("黑洞", 1.0, [2.6, 0.0, 0.0], [0.0, 0.0, 0.0], 0.14)
+	bh.merge({"uid": sim.allocate_uid(), "kind": "black_hole",
+		"physical_radius": Simulation.schwarzschild_radius_au(1.0)}, true)
+	sim.bodies.append(bh)
+	sim.rebaseline()
+	sim.time = 0.0
+	belt.sync(sim)
+	# Activation alone (no clock advance) must not move any rock: the CPU
+	# state starts exactly on the Kepler orbit.
+	var still := true
+	for i in total:
+		if belt.sample_world(i, 0.0).distance_to(control0[i]) > 0.00001:
+			still = false
+			break
+	check(still, "CPU layer activates exactly on the Kepler orbit")
+	for step in 10:
+		sim.time = 0.05 * float(step + 1)
+		belt.sync(sim)
+	var moved := 0
+	var max_dev := 0.0
+	for i in total:
+		var dev: float = belt.sample_world(i, 0.5).distance_to(control[i])
+		max_dev = maxf(max_dev, dev)
+		if dev > 0.01:
+			moved += 1
+	check(moved >= 20 and max_dev > 0.5, "1 Msun hole in the belt visibly perturbs rocks over 0.5 yr (moved=%d, max_dev=%.3f world)" % [moved, max_dev])
+	# Removing the perturber restores exact Kepler positions.
+	sim.bodies.erase(bh)
+	sim.rebaseline()
+	belt.sync(sim)
+	var restored := true
+	for i in total:
+		if belt.sample_world(i, 0.5).distance_to(control[i]) > 0.00001:
+			restored = false
+			break
+	check(restored, "belt returns to exact Kepler positions after the perturber leaves")
 	var out := ""
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--belt-output="): out=arg.get_slice("=",1)

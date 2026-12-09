@@ -183,6 +183,7 @@ func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 	var body: Dictionary = sim.bodies[id]
 	var before := detail(body, id)
 	var copy := body.duplicate(true)
+	var edit_hit := {}
 	var black_hole: bool = before.kind == "black_hole"
 	var requested_draw := float(body.radius)
 	if prop in ["position", "velocity"]:
@@ -222,12 +223,39 @@ func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 		stage(tx, "modify_property")
 		sim.bodies[id] = copy
 		if prop == "position" and app is Node and app.get("lab") != null:
+			# Watch BEFORE the swept settlement: watch() snapshots the latest
+			# event id, and the settlement below may create the merge event
+			# the ruler must notice. Watching after would swallow it.
 			app.lab.edit_encounter.watch(int(copy.uid))
+		if prop == "position":
+			# A manual move is a straight relocation, not integrated motion:
+			# route it through the solver's own swept contact check so a
+			# drag across another body settles at the crossing point instead
+			# of teleporting through it. Velocities and clock are untouched.
+			edit_hit = sim.apply_swept_edit(id, body.p, a.value)
 		sim.rebaseline()
 		app.refresh_celestial_after_edit()
+	var after_body := copy
+	var after_id := id
+	var edit_collision := {}
+	if not edit_hit.is_empty():
+		var ev: Dictionary = sim.events.back() if not sim.events.is_empty() else {}
+		edit_collision = {"kind": String(edit_hit.kind), "type": String(ev.get("type", "")),
+			"event_id": int(ev.get("event_id", 0)), "survivor": String(ev.get("survivor", "")),
+			"removed": String(ev.get("removed", ""))}
+		var idx := solar_index(sim.bodies, {"uid": before.uid})
+		if idx >= 0:
+			after_body = sim.bodies[idx]
+			after_id = idx
+		else:
+			var sidx := solar_index(sim.bodies, {"uid": int(ev.get("survivor_uid", -1))})
+			if sidx >= 0:
+				after_body = sim.bodies[sidx]
+				after_id = sidx
 	return {"ok": true, "id": id, "uid": before.uid, "name": before.name, "property": prop, "value": a.value,
-		"mass_policy": policy if prop in SIZE_PROPERTIES else "not_applicable", "before": before, "after": detail(copy, id),
+		"mass_policy": policy if prop in SIZE_PROPERTIES else "not_applicable", "before": before, "after": detail(after_body, after_id),
 		"display_scale_limited": float(copy.radius) != requested_draw, "requested_display_radius": requested_draw,
+		"edit_collision": edit_collision,
 		"display_note": "夸张显示比例已达渲染范围，但物理半径与质量仍按实际计算" if float(copy.radius) != requested_draw else "显示半径已按比例更新"}
 
 func solar_remove(a: Dictionary, tx: Dictionary) -> Dictionary:
@@ -282,12 +310,15 @@ func apply_scene_edits(a: Dictionary, tx: Dictionary) -> Dictionary:
 		# collision history and softening untouched. Nothing advanced in staging.
 		var kept_history: Array = live.collision_frames.duplicate()
 		var kept_softening: float = live.softening
-		live.restore(edited)
-		live.softening = kept_softening
-		live.collision_frames.assign(kept_history)
+		# Watch BEFORE restoring the staged result: watch() snapshots the
+		# latest event id, and the staged edits may already have settled a
+		# merge whose event the ruler must notice, not swallow.
 		if app is Node and app.get("lab") != null:
 			for uid in moving:
 				if solar_index(live.bodies,{"uid":uid}) >= 0: app.lab.edit_encounter.watch(uid)
+		live.restore(edited)
+		live.softening = kept_softening
+		live.collision_frames.assign(kept_history)
 		app.refresh_celestial_after_edit()
 	return {"ok":true,"edits_count":edits.size(),"operations":operations,"model_time":live.time,"changed":edited != original}
 

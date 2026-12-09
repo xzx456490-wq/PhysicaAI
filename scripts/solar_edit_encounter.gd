@@ -13,6 +13,9 @@ var gap_km := INF            # Signed clearance to the *solver* threshold.
 var caption := ""
 var detail := ""
 var status := ""
+var ghost_wanted := false    # Drawn discs overlap on screen while the pair is
+	# physically separate: the lab draws true-scale rings + the real gap line
+	# so "not touching" is visible, not just written in this caption.
 var last_event := 0
 var notice_until := 0
 var _sample_after := 0
@@ -24,6 +27,7 @@ func _forget_pair() -> void:
 	caption = ""
 	detail = ""
 	status = ""
+	ghost_wanted = false
 
 func clear() -> void:
 	_forget_pair()
@@ -181,6 +185,15 @@ func refresh(force := false) -> void:
 	if (exact_a > 0.0 and exact_b > 0.0 and absf(float(lab.visual_radius(winner.x))/exact_a-1.0)<0.001
 			and absf(float(lab.visual_radius(winner.y))/exact_b-1.0)<0.001):
 		detail += " · 近遇实尺"
+	# The drawn discs overlap on screen (projection 2) while the pair is
+	# physically separate: ask the lab to draw the true-scale rings + gap
+	# line. Only for the edited pair: at overview the Sun's disc overlaps
+	# every planet, and ringing all of them would clutter the scene. Black-
+	# hole pairs are excluded: a horizon has no material surface to ring, and
+	# their overlap is already handled by optical depth.
+	ghost_wanted = status == "separate" and best_projection == 2 and not hole and exact_a > 0.0 and exact_b > 0.0 and (edited == pair.x or edited == pair.y)
+	if ghost_wanted:
+		detail += " · 真实尺寸虚影已显示"
 
 func _km(number: float) -> String:
 	# Never round a small positive clearance to “0 km”.

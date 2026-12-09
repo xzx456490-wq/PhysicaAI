@@ -541,6 +541,14 @@ func summarize(result: Dictionary, tool: String = "") -> String:
 	if result.has("gravity"): return "当前重力 %s m/s²。" % result.gravity
 	if result.has("focused_object"): return "镜头目标：%s。" % result.name
 	if tool == "list_objects": return summarize_solar_list(result.get("objects", []))
+	if tool == "modify_property" and result.has("edit_collision") and not (result.edit_collision as Dictionary).is_empty():
+		var c: Dictionary = result.edit_collision
+		var what: String = {"merge": "已碰撞合并", "capture": "已跨入视界，确认吞入", "fragment": "潮汐撕裂，未计为吞入", "surface_transit": "已接触天体表面"}.get(String(c.get("type", "")), "已碰撞")
+		# Merge/capture/fragment name the absorbed body; a surface transit
+		# absorbs nothing, so name the body that touched the surface.
+		var who := String(c.get("removed", ""))
+		if who.is_empty(): who = String(c.get("survivor", ""))
+		return "移动穿过 %s：%s（事件 #%d），已在穿过点按物理结算。可用 /撤销 恢复。" % [who, what, int(c.get("event_id", 0))]
 	if tool == "modify_property" and result.get("property", "") in ["volume_factor", "volume_km3", "radius_km", "physical_radius"] and result.has("before") and result.has("after"):
 		return summarize_solar_resize(result)
 	if tool == "spawn_object" or tool == "remove_object":

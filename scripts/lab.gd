@@ -19,6 +19,18 @@ var main_belt_survey := false
 var _point_sprites: Dictionary = {}
 var _point_quad: QuadMesh
 var _point_ink: ShaderMaterial
+# True-scale ghost for an edited pair whose drawn discs overlap on screen
+# while the pair is physically separate. The solid discs never shrink on
+# approach (the user forbids resizing without a camera zoom, and the scale
+# tests lock that in); instead the ghost draws each body's REAL physical
+# radius as a ring plus the REAL gap as a line, so "not touching" is visible
+# in the scene, not only written in the encounter caption. State is exposed
+# for tests: {"visible": bool, "pair": [uid, uid], "ring_radii_world": [f, f],
+# "gap_km": float}.
+var _ghost_node: MeshInstance3D
+var true_scale_ghost: Dictionary = {"visible": false, "pair": [], "ring_radii_world": [], "gap_km": 0.0}
+const GHOST_SEGMENTS := 48
+const GHOST_AU_KM := 149597870.7
 const HOLE_PORTRAIT_LIMIT := 0.40 # world units; does not cap a true horizon
 var sim
 var camera: Camera3D
@@ -499,6 +511,72 @@ func _point_tracer(i: int, enabled: bool, horizon: float) -> void:
 	mark.position = bodies_visual[i].position
 	mark.set_instance_shader_parameter("horizon_world",horizon)
 	mark.show()
+
+# Draw the true-scale ghost for the encounter ruler's live pair: a ring at
+# each body's real physical radius (camera-facing, so the ring reads at any
+# angle) plus the real surface-to-surface gap as a line. The rings use true
+# world size with no minimum-pixel boost: at overview distance the true
+# geometry is sub-pixel by nature and the caption carries the pair, while at
+# a close camera the separation is directly visible. Never resizes the solid
+# discs themselves.
+func _refresh_true_scale_ghost() -> void:
+	var state := {"visible": false, "pair": [], "ring_radii_world": [], "gap_km": 0.0}
+	if sim != null and sim.mode == "orbit" and solar_navigation and camera != null and edit_encounter != null and edit_encounter.ghost_wanted:
+		var slots: Vector2i = edit_encounter.slots
+		if slots.x >= 0 and slots.y >= 0 and slots.x < sim.bodies.size() and slots.y < sim.bodies.size() and slots.x < bodies_visual.size() and slots.y < bodies_visual.size():
+			var a: Dictionary = sim.bodies[slots.x]
+			var b: Dictionary = sim.bodies[slots.y]
+			var ra := float(a.get("physical_radius", 0.0)) * WORLD_PER_AU
+			var rb := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
+			if ra > 0.0 and rb > 0.0:
+				var ca: Vector3 = bodies_visual[slots.x].global_position
+				var cb: Vector3 = bodies_visual[slots.y].global_position
+				var axis: Vector3 = cb - ca
+				var dist := axis.length()
+				if dist > ra + rb:
+					state = {"visible": true, "pair": [int(a.uid), int(b.uid)],
+						"ring_radii_world": [ra, rb], "gap_km": (dist - ra - rb) / WORLD_PER_AU * GHOST_AU_KM}
+					_draw_true_scale_ghost(ca, cb, ra, rb)
+	if not bool(state.visible) and _ghost_node != null:
+		_ghost_node.visible = false
+	true_scale_ghost = state
+
+func _draw_true_scale_ghost(ca: Vector3, cb: Vector3, ra: float, rb: float) -> void:
+	if _ghost_node == null:
+		_ghost_node = MeshInstance3D.new()
+		_ghost_node.name = "TrueScaleGhost"
+		_ghost_node.top_level = true
+		_ghost_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var ink := StandardMaterial3D.new()
+		ink.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		ink.albedo_color = Color(0.49, 0.88, 0.82)
+		# The rings sit INSIDE the enlarged discs by design (that is the
+		# point: the true size is smaller than the drawn size), so depth
+		# testing would hide them behind the disc fronts. This is an
+		# annotation overlay, like the placement cue: it draws through.
+		ink.no_depth_test = true
+		_ghost_node.material_override = ink
+		add_child(_ghost_node)
+	var mesh := ImmediateMesh.new()
+	var x: Vector3 = camera.global_basis.x
+	var y: Vector3 = camera.global_basis.y
+	mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+	for pair in [[ca, ra], [cb, rb]]:
+		var center: Vector3 = pair[0]
+		var radius: float = pair[1]
+		var prev := center + x * radius
+		for s in range(1, GHOST_SEGMENTS + 1):
+			var ang := TAU * float(s) / float(GHOST_SEGMENTS)
+			var pt := center + (x * cos(ang) + y * sin(ang)) * radius
+			mesh.surface_add_vertex(prev)
+			mesh.surface_add_vertex(pt)
+			prev = pt
+	var dir: Vector3 = (cb - ca).normalized()
+	mesh.surface_add_vertex(ca + dir * ra)
+	mesh.surface_add_vertex(cb - dir * rb)
+	mesh.surface_end()
+	_ghost_node.mesh = mesh
+	_ghost_node.visible = true
 
 # A photographic-to-map dolly traverses orders of magnitude. Blend radius
 # ratios in log space so Earth's 24x to 920x handoff does not make its disc
@@ -1478,6 +1556,7 @@ func update_visuals() -> void:
 		if remove_teleport: _refresh_trail_mesh()
 		if sim.mode == "orbit":
 			edit_encounter.refresh()
+			_refresh_true_scale_ghost()
 			sun_light.visible = is_instance_valid(celestial.primary_star)
 			if sun_light.visible: sun_light.position = celestial.primary_star.position
 			apply_overview_style(shown_overview_amount, shown_planet_amount, camera.position)
