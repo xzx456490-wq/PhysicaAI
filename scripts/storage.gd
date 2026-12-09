@@ -99,6 +99,10 @@ static func validate(d) -> String:
 			seen[int(b.uid)] = true
 		if b.has("kind") and not b.kind in Simulation.KINDS:
 			return "天体类别无效"
+		# A moon may outlive its removed parent. Only the stable identifier, not
+		# current parent membership, is required; schema-1 archives may omit it.
+		if b.has("parent_uid") and (b.get("kind")!="moon" or not integer_in(b.parent_uid,0,MAX_SAVED_ID) or (b.has("uid") and int(b.uid)==int(b.parent_uid))):
+			return "卫星母体标识无效"
 		if b.has("physical_radius") and not Router.number(b.physical_radius, 0, 1e9):
 			return "物理半径无效"
 		# Simulator restore always derives the horizon from mass. Keeping the redundant
@@ -185,6 +189,7 @@ static func impact_outputs(event: Dictionary) -> Array:
 # and the unmodified external source, NOT two merging masses.
 static func valid_tidal_event(e: Dictionary) -> bool:
 	if not e.has("cause"): return true # Schema-one saves predate the tidal model.
+	if e.cause=="display_disc_contact":return e.type=="merge" and e.has("measurement")
 	if e.cause != "tidal_disruption" or e.type != "fragment" or e.has("measurement"): return false
 	if not integer_in(e.get("source_uid"),0,MAX_SAVED_ID) or not e.get("source_name") is String or e.source_name.length()>100: return false
 	if int(e.source_uid) == int(e.removed_uid) or int(e.source_uid) in impact_outputs(e): return false
@@ -353,6 +358,7 @@ static func report(sim, directory: String, audit: Array) -> Dictionary:
 			var parents := PackedStringArray()
 			for id in event.get("parent_event_ids", []): parents.append(str(int(id)))
 			var label: String = {"merge": "吸积合并", "fragment": "碎裂（旧记录）", "capture": "黑洞捕获","surface_transit":"物质表面接触（未吞入）"}.get(event.type, "其他")
+			if event.get("cause")=="display_disc_contact": label="显示圆盘贴合合并"
 			if event.get("cause")=="tidal_disruption": label="潮汐解体（非吞并）"
 			if event.has("fragment_suppressed"): label += "（排布受限）"
 			rows += "|%d|%.9f|%s|%s|%s|%d|\n" % [event.event_id, event.time, label, ", ".join(parents) if not parents.is_empty() else "—", str(int(event.generation)) if event.has("generation") else "—", event.get("fragment_uids", []).size()]

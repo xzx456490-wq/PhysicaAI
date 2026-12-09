@@ -1,4 +1,10 @@
 extends Node3D
+var contact_scene_serial := 0
+var live_display_pins := {}
+# Up to 63 consuming events can originate in a single 64-body transaction.
+# Don't discard an earlier event before its first rendered opportunity.
+const MAX_CONTACT_EXPOSURES := 64
+var pending_wave_from := -1
 signal selected(id: int)
 signal moved(id: int, position: Array)
 const Simulation = preload("res://scripts/simulation.gd")
@@ -452,6 +458,100 @@ func sun_heading(id: int) -> float:
 	var direction: Vector3 = celestial.sun_direction(bodies_visual[id])
 	return atan2(direction.x, direction.z) if direction.length_squared() > 1e-10 else -1.2
 
+# Actual projected opaque solids. No stars' coronas, marks, rings, belts or accretion light.
+# Read model scalars only. No viewport dependence, mutable reference aliases, or
+# single-precision rounding of AU positions. An unchanged paused view never
+# enters the O(n²) contact tracker, even while orbiting the camera.
+func contact_model_state() -> Dictionary:
+	var state := {}
+	if sim==null or sim.mode!="orbit": return state
+	for body:Dictionary in sim.bodies:
+		state[int(body.uid)]=[body.p[0],body.p[1],body.p[2],body.get("physical_radius",0.0),body.radius]
+	return state
+
+# Changes which alter a body's projection without changing its physical
+# model. Conservative: any difference requires rebasing the previous model.
+func contact_view_signature() -> Array:
+	if camera==null or camera.get_viewport()==null:return []
+	var masks:=[]
+	for obj in bodies_visual:
+		masks.append([obj.is_visible_in_tree(),obj.transparency<0.999,obj.get_meta("contact_style",[])])
+	return [camera.get_camera_transform(),camera.get_camera_projection(),camera.projection,camera.near,camera.far,
+		camera.get_viewport().get_visible_rect(),render_origin_au.duplicate(),masks]
+
+# Project either current solids or previous model geometry into this *same*
+# camera and draw policy. The latter is only a comparison for an actual
+# change, never a displayed preview or an extra simulation step.
+func contact_discs(previous:Dictionary={}, prior:=false) -> Array:
+	var result := []
+	if sim == null or camera == null or camera.get_viewport() == null or sim.mode != "orbit": return result
+	var view := camera.get_viewport().get_visible_rect()
+	if view.size.x < 2 or view.size.y < 2: return result
+	var ids := _earth_moon_ids()
+	var cam:=camera.get_camera_transform()
+	var cam_inv:=cam.affine_inverse()
+	var principal:=camera.unproject_position(cam.origin-cam.basis.z)
+	var fxx:=camera.unproject_position(cam.origin-cam.basis.z+cam.basis.x).x-principal.x
+	var fyy:=principal.y-camera.unproject_position(cam.origin-cam.basis.z+cam.basis.y).y
+	var focal:=Vector2(fxx,fyy)
+	for i in mini(sim.bodies.size(),bodies_visual.size()):
+		var b: Dictionary = sim.bodies[i]
+		var uid:=int(b.uid)
+		if prior and not previous.has(uid): continue # A new object didn't exist before the edit.
+		var node: MeshInstance3D = bodies_visual[i]
+		var kind := str(b.get("kind","planet"))
+		var parent_uid := int(b.get("parent_uid",-1))
+		if parent_uid < 0 and kind=="moon" and i==ids.y and ids.x>=0:
+			parent_uid=int(sim.bodies[ids.x].uid)
+		var rec := {"uid":uid,"kind":kind,"parent_uid":parent_uid,"viewport_rect":view,
+			"center":Vector2.ZERO,"radius":0.0,"visible":false,"satellite_visible":false}
+		var radius:float=float(node.get_meta("mesh_radius",0.0))*node.global_basis.x.length()
+		var p:=node.global_position
+		if prior:
+			var old:Array=previous[uid]
+			p=orbit_world(old)
+			if old[3]!=b.get("physical_radius",0.0) or old[4]!=b.radius:
+				var old_body:=b.duplicate()
+				old_body.physical_radius=old[3]
+				old_body.radius=old[4]
+				# Use the same style coefficients as the current rendered mesh.
+				var style:Array=node.get_meta("contact_style",[])
+				if style.size()==5:
+					radius=_disc_radius_at(i,ids,style[0],style[1],style[2],style[3],style[4],old_body)
+		if radius>0.0 and not camera.is_position_behind(p):
+			var c:=camera.unproject_position(p)
+			var local:=cam_inv*p
+			var depth:float=-local.z
+			var edge:=camera.unproject_position(p+camera.global_basis.x*radius)
+			var r:=c.distance_to(edge)
+			if camera.projection==Camera3D.PROJECTION_PERSPECTIVE and depth>radius:
+				r*=depth/sqrt(maxf(1e-20,depth*depth-radius*radius))
+			if r>0 and is_finite(r) and c.is_finite():
+				rec.center=c
+				rec.radius=r
+				rec.camera_space=local
+				rec.world_radius=radius
+				rec.focal_px=focal
+				rec.principal_px=principal
+				rec.projection=camera.projection
+				# Off-axis perspective spheres have elliptical silhouettes. The
+				# tangent cone's exact per-axis extrema are a conservative broad
+				# phase; the tracker intersects two true cones inside the window.
+				var bounds:=Rect2(c-Vector2.ONE*r,Vector2.ONE*(2.0*r))
+				if camera.projection==Camera3D.PROJECTION_PERSPECTIVE:
+					var den:=depth*depth-radius*radius
+					if den>0.0:
+						var mid:=principal+focal*Vector2(local.x,-local.y)*depth/den
+						var half:=focal*radius/den*Vector2(sqrt(den+local.x*local.x),sqrt(den+local.y*local.y))
+						bounds=Rect2(mid-half,half*2.0)
+					else: bounds=view
+				rec.bounds=bounds
+				var within:=depth+radius>camera.near and depth-radius<camera.far and bounds.intersects(view,true)
+				rec.visible=within and node.is_visible_in_tree() and node.transparency<0.999
+				rec.satellite_visible=within and kind=="moon" and parent_uid>=0
+		result.append(rec)
+	return result
+
 # Actual drawn disc radius in world units (excludes corona, rings and disk).
 func visual_radius(id: int) -> float:
 	if id < 0 or id >= bodies_visual.size(): return 0.0
@@ -482,7 +582,9 @@ func restore_scale_policy(_saved: Array) -> void:
 
 func _prune_point_sprites() -> void:
 	var live := {}
-	for b: Dictionary in sim.bodies: live[int(b.uid)] = true
+	if sim!=null and sim.mode=="orbit":
+		for b:Dictionary in sim.bodies:
+			if b.has("uid"): live[int(b.uid)]=true
 	for uid in _point_sprites.keys():
 		if not live.has(uid):
 			_point_sprites[uid].queue_free()
@@ -491,6 +593,7 @@ func _prune_point_sprites() -> void:
 # A real solver point can be followed without pretending its tracer is a
 # sphere. This depth-tested mark never participates in physics or ruler math.
 func _point_tracer(i: int, enabled: bool, horizon: float) -> void:
+	if sim==null or sim.mode!="orbit" or i<0 or i>=sim.bodies.size() or not sim.bodies[i].has("uid"): return
 	var uid := int(sim.bodies[i].uid)
 	var mark: MeshInstance3D = _point_sprites.get(uid)
 	if not enabled:
@@ -587,8 +690,8 @@ func _display_radius_mix(near: float, wide: float, amount: float, geometric: boo
 	return lerpf(near,wide,amount)
 
 func _disc_radius_at(id: int, ids: Vector2i, gallery: float, planet_amount: float, earth_amount: float,
-		geometric := false, photo_mix := 1.0) -> float:
-	var b: Dictionary = sim.bodies[id]
+		geometric := false, photo_mix := 1.0, historical:Dictionary={}) -> float:
+	var b: Dictionary = sim.bodies[id] if historical.is_empty() else historical
 	var physical := float(b.get("physical_radius", 0.0)) * WORLD_PER_AU
 	var parcel_draw := float(tidal_parcels.get(int(b.get("uid",-1)),{}).get("parcel_draw",0.0))
 	if parcel_draw>0.0: return parcel_draw
@@ -600,7 +703,7 @@ func _disc_radius_at(id: int, ids: Vector2i, gallery: float, planet_amount: floa
 		# edit into an opaque mask over unrelated planets. A large physical
 		# horizon still wins, and the default close portrait is unchanged.
 		wanted = minf(wanted,HOLE_PORTRAIT_LIMIT)
-	if _uses_earth_moon_radius(id, ids):
+	if (id==ids.x or id==ids.y) and physical>0.0:
 		wanted = physical * _display_radius_mix(EARTH_MOON_DRAW_SCALE, OVERVIEW_PLANET_MAG, earth_amount, geometric)
 	elif b.get("kind") == "planet" and physical > 0.0:
 		wanted = _display_radius_mix(wanted, physical * OVERVIEW_PLANET_MAG, planet_amount, geometric)
@@ -1017,6 +1120,8 @@ func clear_objects() -> void:
 	_orbit_origin_changed = false
 
 func setup() -> void:
+	contact_scene_serial+=1
+	live_display_pins.clear()
 	clear_objects()
 	target = Vector3.ZERO
 	distance = 18.0
@@ -1402,8 +1507,12 @@ func impact_demo_view(center_au: Array, width_au: float, heading: float = 0.0) -
 	return true
 
 func _reset_impacts() -> void:
+	pending_wave_from=-1
+	live_display_pins.clear()
+	if RenderingServer.frame_post_draw.is_connected(_flush_pending_waves):
+		RenderingServer.frame_post_draw.disconnect(_flush_pending_waves)
 	for child in get_children():
-		if child.get_script() in [StellarContact,TidalStream,TidalExposure]:
+		if child is EventWave or child.get_script() in [StellarContact,TidalStream,TidalExposure]:
 			child.hide()
 			# A new experiment may reuse event IDs before deferred deletion.
 			remove_child(child)
@@ -1429,8 +1538,55 @@ func _consume_impacts() -> void:
 		_draw_impact(event,now)
 		if event.type == "capture": TidalExposure.on_capture(self,event,first_new,now)
 
+# Returns false only when every one of the bounded slots was born before
+# this SAME draw. At overflow keep our cursor into the existing event stream;
+# no per-event scene nodes, cloned history or callbacks while waiting.
+func _emit_contact_wave(event:Dictionary)->bool:
+	if get_tree().get_node_count_in_group(&"confirmed_contact_waves")>=MAX_CONTACT_EXPOSURES:
+		var ours:Array=get_tree().get_nodes_in_group(&"confirmed_contact_waves").filter(func(w):return w.get_parent()==self and not w.is_queued_for_deletion())
+		if ours.size()>=MAX_CONTACT_EXPOSURES:
+			var retired:=false
+			for item in ours:
+				if item.drawn_at_birth<Engine.get_frames_drawn():
+					item.hide()
+					remove_child(item)
+					item.queue_free()
+					retired=true
+					break
+			if not retired:return false
+	var wave:=EventWave.new()
+	add_child(wave)
+	var id:=int(event.event_id)
+	wave.begin(self,event,live_display_pins.get(id,{}))
+	live_display_pins.erase(id)
+	wave.add_to_group(&"confirmed_contact_waves")
+	return true
+
+func _flush_pending_waves()->void:
+	if pending_wave_from<0:return
+	var first:=pending_wave_from
+	pending_wave_from=-1
+	if not sim.events.is_empty():
+		var oldest:=int(sim.events[0].get("event_id",-1))
+		for id in live_display_pins.keys():
+			if int(id)<oldest:live_display_pins.erase(id)
+	for e:Dictionary in sim.events:
+		var id:=int(e.get("event_id",-1))
+		if id<first or id>last_impact_id or e.get("type") not in ["merge","capture"]:continue
+		if not _emit_contact_wave(e):
+			pending_wave_from=id
+			break
+	if pending_wave_from>=0: _schedule_wave_flush.call_deferred()
+
+func _schedule_wave_flush()->void:
+	if pending_wave_from>=0 and not RenderingServer.frame_post_draw.is_connected(_flush_pending_waves):
+		RenderingServer.frame_post_draw.connect(_flush_pending_waves,CONNECT_ONE_SHOT)
+
 func _draw_impact(event: Dictionary, now: int) -> void:
 	var kind: String = event.type
+	if kind in ["merge","capture"] and pending_wave_from<0 and not _emit_contact_wave(event):
+		pending_wave_from=int(event.event_id)
+		_schedule_wave_flush()
 	if kind == "fragment":
 		# Tides outside a horizon are not ordinary contact. Historical
 		# collision fragmentation remains readable but never emits dust here.
@@ -1738,6 +1894,7 @@ func apply_overview_style(amount: float, planet_amount: float, eye: Vector3, def
 			if focus_id < 0 and ordinary_dolly and not impact_demo_lighting and i != ids.x and i != ids.y:
 				body_photo = smoothstep(0.01,0.20,view_scale_distance)
 			var radius := _disc_radius_at(i,ids,art,planet_amount,earth_amount,follow_dolly,body_photo)
+			bodies_visual[i].set_meta("contact_style",[art,planet_amount,earth_amount,follow_dolly,body_photo])
 			# A true point probe has no solid to draw. Do not install a
 			# singular transform on it; resolved dust uses its optically
 			# separate parcel footprint above.
@@ -2483,3 +2640,64 @@ func pick(screen: Vector2, precise := false) -> void:
 	if marker_id >= 0 and marker_depth < hit_depth: hit_id = marker_id
 	selected_id = hit_id if hit_id >= 0 else near_id
 	selected.emit(selected_id)
+
+# Optical readout attached to the viewport where an actual event just
+# happened. Its minimum pixel footprint is a presentation size, not a new
+# body, gas simulation or interaction radius. No events => no visual burst.
+class EventWave extends ColorRect:
+	var drawn_at_birth:=0
+	const LIFE := 3.6
+	var scene
+	var event_id := -1
+	var survivor_uid := -1
+	var epoch_au: Array = []
+	var offset := Vector3.ZERO
+	var progress := 0.0
+	var capture := false
+	var life_seconds:=0.0
+	var last_us:=0
+	func begin(lab, e:Dictionary, disk_hit:Dictionary) -> void:
+		drawn_at_birth=Engine.get_frames_drawn()
+		scene=lab
+		event_id=int(e.event_id)
+		survivor_uid=int(e.get("survivor_uid",-1))
+		capture=e.type=="capture"
+		epoch_au=e.position.duplicate()
+		if disk_hit.has("pin") and scene.camera!=null:
+			var center:Vector3=scene.orbit_world(epoch_au)
+			var depth:float=-scene.camera.to_local(center).z
+			if depth>scene.camera.near:
+				offset=scene.camera.project_position(disk_hit.pin,depth)-center
+		name="ConfirmedCaptureWave_%d"%event_id if capture else "ConfirmedMergeWave_%d"%event_id
+		mouse_filter=Control.MOUSE_FILTER_IGNORE
+		z_index=1
+		var m:=ShaderMaterial.new()
+		m.shader=preload("res://shaders/solar_confirmed_wave.gdshader")
+		m.set_shader_parameter("capture",capture)
+		m.set_shader_parameter("variation",float(event_id%97)*0.57)
+		material=m
+		last_us=Time.get_ticks_usec()
+		present()
+	func _process(_dt:float) -> void:
+		var now:=Time.get_ticks_usec()
+		life_seconds+=minf(0.15,(now-last_us)/1.0e6)
+		last_us=now
+		progress=clampf(life_seconds/LIFE,0.0,1.0)
+		if progress>=1.0: hide();queue_free();return
+		present()
+	func present() -> void:
+		var cam:Camera3D=scene.camera
+		if cam==null: hide();return
+		var idx:int=scene._body_index_by_uid(survivor_uid)
+		var center:Vector3=scene.orbit_world(epoch_au) if idx<0 else scene.bodies_visual[idx].global_position
+		# Over the exposure the initial contact follows the coalesced survivor.
+		var world:=center+offset*(1.0-smoothstep(0.08,0.8,progress))
+		if cam.is_position_behind(world):hide();return
+		var p:=cam.unproject_position(world)
+		var r:float=scene.visual_radius(idx) if idx>=0 else 0.0
+		var px:=p.distance_to(cam.unproject_position(world+cam.global_basis.x*r))
+		var diam:=clampf(2.55*px,100.0,270.0)
+		size=Vector2.ONE*diam
+		position=p-size*.5
+		visible=cam.get_viewport().get_visible_rect().intersects(Rect2(position,size))
+		(material as ShaderMaterial).set_shader_parameter("phase",progress)

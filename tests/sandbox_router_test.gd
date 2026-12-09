@@ -133,9 +133,16 @@ func run() -> void:
 	var depth_before: int = app.undo_stack.size()
 	var identity := t("modify_property", {"uid":made.uid,"property":"volume_factor","value":1.0})
 	check("identity resize doesn't waste an undo or rebaseline history", identity.ok and depth_before == app.undo_stack.size() and identity_before == state())
+	# This test measures validation and authoring clamps, not contact. A
+	# 1e11-km surface when collisions are enabled would also engulf the
+	# black hole in this fixture and the result would be a capture.
+	var policy_before:String=app.sim.collision_mode
+	app.sim.collision_mode="ignore"
+	var before_clamp:=state()
 	var large := t("modify_property", {"uid":made.uid,"property":"radius_km","value":1e11,"mass_policy":"constant_mass"})
 	check("extreme physical radius preserved; visual limit explicitly reported", large.ok and large.display_scale_limited and absf(large.after.radius_km/1e11 - 1.0)<1e-12 and large.after.display_radius == 10.0)
-	check("extreme resize undo exact", app.undo_last().ok and state() == identity_before)
+	check("extreme resize undo exact", app.undo_last().ok and state() == before_clamp)
+	app.sim.collision_mode=policy_before
 	var by_volume := t("modify_property", {"uid":made.uid,"property":"volume_km3","value":mass_keep.after.volume_km3 * 2.0})
 	check("absolute km³ changes volume and mass at default constant density", by_volume.ok and absf(by_volume.after.volume_km3 / by_volume.before.volume_km3 - 2.0)<1e-10 and absf(by_volume.after.mass_solar / by_volume.before.mass_solar - 2.0)<1e-10)
 	check("absolute volume undo exact", app.undo_last().ok and state() == identity_before)

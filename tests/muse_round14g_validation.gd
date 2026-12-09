@@ -101,6 +101,19 @@ func contact():
 	app.lab.update_camera()
 	var depth:Vector3=app.lab.camera.global_basis.z
 	for k in 3: pos[k]+=depth[k]*(59000.0/149597870.7+rs)
+	if not old:
+		var prior=app.sim.snapshot();var budget=velocity_sum(app.sim.bodies)
+		setprop("地球","position",pos)
+		var ev:Dictionary={} if app.sim.events.is_empty() else app.sim.events.back()
+		var end=velocity_sum(app.sim.bodies)
+		ck(ev.get("cause")=="display_disc_contact" and ev.get("type")=="merge" and absf((S.distance64(pos,M.p)-rs)*149597870.7-59000.0)<.1,"59k km of vacuum does not override the visible-disc first touch",ev.get("cause"))
+		ck(app.sim.bodies.size()==prior.bodies.size()-1 and not ev.has("fragment_uids"),"one survivor; no new debris")
+		ck(absf(end[3]-budget[3])<2e-14 and absf(end[0]-budget[0])+absf(end[1]-budget[1])+absf(end[2]-budget[2])<5e-12,"mass and momentum conserved")
+		ck(not app.lab.find_children("ConfirmedMergeWave_*","",true,false).is_empty(),"native scene graph produced a confirmed merge exposure")
+		await snap("ordinary-display-contact")
+		app.submit_chat("/撤销")
+		ck(app.sim.snapshot()==prior,"exact pre-edit snapshot after undo")
+		return
 	setprop("地球","position",pos)
 	var px:float=app.lab.camera.unproject_position(app.lab.bodies_visual[e].global_position).distance_to(app.lab.camera.unproject_position(app.lab.bodies_visual[m].global_position))
 	app.submit_chat("/继续")
@@ -158,7 +171,7 @@ func black_hole():
 	var tidal:=compact(0.,2439.7/149597870.7,"planet")
 	ck(miss.bodies==2 and miss.events.is_empty() and not miss.paused,"off-axis just outside the black ball escapes intact")
 	ck(hit.bodies==1 and hit.events.size()==1 and hit.events[0].type=="capture","touching the black ball still captures")
-	ck(tidal.bodies>2 and tidal.events[0].get("cause","")=="tidal_disruption","tidal disruption outside the black ball is distinct from contact")
+	ck((tidal.bodies>2 and tidal.events[0].get("cause","")=="tidal_disruption") if old else (tidal.bodies==2 and tidal.events.is_empty()),"historical tidal criterion" if old else "outside black ball, no new tidal fragments")
 	app.submit_chat("/黑洞演示")
 	app.lab.skip_flight()
 	app.transcript.hide()

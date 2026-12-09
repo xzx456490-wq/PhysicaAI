@@ -60,7 +60,8 @@ func run():
 	var hp:Vector3=axis*.197+Vector3(.032,0.,0.)
 	var hole:=S.body("遮挡对照黑洞",.001,[hp.x,hp.y,hp.z],[0.,0.,0.],.14)
 	hole.merge({"uid":app.sim.allocate_uid(),"kind":"black_hole","physical_radius":S.schwarzschild_radius_au(hole.m)})
-	app.sim.bodies=[sun,hole];app.sim.rebaseline();lab.setup();lab.update_visuals()
+	app.sim.bodies=[sun,hole];app.sim.collision_mode="ignore" # Controlled optics comparison, not an interactive merger test.
+	app.sim.rebaseline();lab.setup();lab.update_visuals()
 	lab.skip_flight();lab.focus_id=-1;lab.overview_composed=false;lab.earth_moon_composed=false;lab.orbital_closeup=false;lab.solar_closeup=false;lab.flight_start_us=-1;lab.target=Vector3.ZERO
 	var state:Dictionary=app.sim.snapshot()
 	var sn:Node3D=lab.bodies_visual[0];var hn:Node3D=lab.bodies_visual[1];var c:Camera3D=lab.camera

@@ -1,7 +1,7 @@
 extends SceneTree
-## Swept manual edits: a position edit must route through the solver's own
-## swept contact check (Simulation.sweep_move / apply_swept_edit) instead of
-## teleporting through another body. Run headless:
+## The sandbox displays ordinary collision only when silhouettes really meet.
+## Crossing a black ball in 3-D still uses real swept solver contact; tidal fields
+## and off-screen ordinary diameters cannot settle a hidden event. Run headless:
 ## godot --headless --path . --script tests/solar_edit_sweep_test.gd
 const Sim = preload("res://scripts/simulation.gd")
 const KM := 149597870.7
@@ -28,45 +28,30 @@ func fixture() -> void:
 		make_body(1, "水星", 1.66011e-7, [0.001, 0.0, 0.0], [0.0, 0.0, 0.0], 2440.0, "planet"),
 	]
 	app.sim.rebaseline()
+	app.lab.setup();app.lab.release_view();app.lab.skip_flight()
+	app.lab.focus_id=-1;app.lab.target=Vector3(200.,200.,200.)
+	app.lab.azimuth=0.;app.lab.elevation=0.;app.lab.distance=10.
+	app.lab.update_camera();app.lab.update_visuals();app._seed_disc_contacts()
 
 func edit_position(uid: int, target: Array) -> Dictionary:
 	return app.router.execute("modify_property", {"uid": uid, "property": "position", "value": target})
 
 func run() -> void:
 	app = load("res://main.tscn").instantiate()
-	root.add_child(app)
+	root.add_child(app);app.set_physics_process(false)
 	await process_frame
 	app.create_experiment("orbit")
 	app.local_command("/暂停")
 
-	# 1. Running: drag Mercury straight across Earth. The segment passes
-	# through the contact sphere, so the edit must settle at the crossing
-	# point with a merge event instead of teleporting Mercury to the far side.
-	fixture()
-	app.sim.paused = false
-	var before_count: int = app.sim.bodies.size()
-	var r1: Dictionary = edit_position(1, [-0.001, 0.0, 0.0])
-	var ev1: Dictionary = app.sim.events.back() if not app.sim.events.is_empty() else {}
-	check(r1.ok and not (r1.get("edit_collision", {}) as Dictionary).is_empty()
-		and String(r1.edit_collision.get("type", "")) == "merge"
-		and app.sim.bodies.size() == before_count - 1
-		and String(ev1.get("survivor", "")) == "地球"
-		and String(ev1.get("removed", "")) == "水星",
-		"running drag across Earth merges at crossing point", r1.get("edit_collision", {}))
-	var undo1: Dictionary = app.undo_last()
-	check(undo1.ok and app.sim.bodies.size() == before_count
-		and app.sim.bodies[1].name == "水星",
-		"merge from a swept edit is undoable")
-
-	# 2. Paused: the same drag must settle at once, not wait for resume.
-	fixture()
-	app.sim.paused = true
-	var r2: Dictionary = edit_position(1, [-0.001, 0.0, 0.0])
-	check(r2.ok and not (r2.get("edit_collision", {}) as Dictionary).is_empty()
-		and String(r2.edit_collision.get("type", "")) == "merge"
-		and app.sim.bodies.size() == 1,
-		"paused drag across Earth settles immediately", r2.get("edit_collision", {}))
-
+	# No visible geometry: crossing only in model space must not consume the
+	# Earth or bypass undo. Headless physics experiments still use real CCD below.
+	for paused in [false,true]:
+		fixture();app.sim.paused=paused
+		var old_p:Array=app.sim.bodies[1].p.duplicate()
+		var r:Dictionary=edit_position(1,[-.001,0.,0.])
+		check(r.ok and r.get("edit_collision",{}).is_empty() and app.sim.events.is_empty() and app.sim.bodies.size()==2 and app.sim.bodies[1].p[0]==-.001,"offscreen edit never manufactures ordinary display collision (paused=%s)"%paused)
+		var undo:Dictionary=app.undo_last()
+		check(undo.ok and app.sim.bodies.size()==2 and app.sim.bodies[1].p==old_p,"offscreen relocation is undoable")
 	# 3. A move that stops short of contact must not invent a collision.
 	fixture()
 	app.sim.paused = true
@@ -94,26 +79,20 @@ func run() -> void:
 		"drag across the black ball captures instead of teleporting",
 		{"edit_collision": r4.get("edit_collision", {})})
 
-	# 4b. Crossing a black hole's tidal radius (but not its ball) disrupts
-	# the planet into tidal parcels, exactly like integrated motion. The
-	# hole needs a small draw radius (0.0001) so its ball (4e-5 AU) stays
-	# smaller than the tidal radius; with the default draw the drag in 4a
-	# would capture first.
+	# 4b. Crossing only the Roche estimate is deliberately inert.
 	app.sim.reset("orbit")
 	var small_hole := Sim.body("黑洞", 10.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0001)
 	small_hole.merge({"uid": 0, "kind": "black_hole", "physical_radius": Sim.schwarzschild_radius_au(10.0)}, true)
-	var planet2 := make_body(1, "行星", 3.00349e-6, [0.01, 0.0, 0.0], [0.0, 0.0, 0.0], 6371.0, "planet")
+	var planet2 := make_body(1, "行星", 3.00349e-6, [0.01, 0.001, 0.0], [0.0, 0.0, 0.0], 6371.0, "planet")
 	app.sim.bodies = [small_hole, planet2]
 	app.sim.rebaseline()
 	app.sim.paused = true
 	var tide := Sim.tidal_radius_au(small_hole, planet2)
-	var r4b: Dictionary = edit_position(1, [-0.01, 0.0, 0.0])
+	var r4b: Dictionary = edit_position(1, [-0.01, 0.001, 0.0])
 	var ev4b: Dictionary = app.sim.events.back() if not app.sim.events.is_empty() else {}
-	check(r4b.ok and String(r4b.edit_collision.get("type", "")) == "fragment"
-		and String(ev4b.get("cause", "")) == "tidal_disruption"
-		and app.sim.bodies.size() == 3,
-		"drag across tidal radius disrupts instead of teleporting",
-		{"tidal_radius_au": tide, "edit_collision": r4b.get("edit_collision", {})})
+	check(r4b.ok and r4b.get("edit_collision",{}).is_empty() and ev4b.is_empty() and app.sim.bodies.size()==2 and tide>.001 and .001>Sim._contact(small_hole,planet2),
+		"crossing only the legacy tidal radius with positive dark-ball clearance creates no fragment or capture")
+
 
 	# 5. A velocity edit relocates nothing, so no sweep and no event.
 	fixture()

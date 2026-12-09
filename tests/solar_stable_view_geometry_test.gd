@@ -122,8 +122,12 @@ func screenshot(label: String) -> void:
 	ck(label+" actual native framebuffer",draws>=2 and image.save_png(out.path_join(label+".png"))==OK,
 		{"drawn":draws,"fps":float(draws)*1e6/maxi(1,Time.get_ticks_usec()-tick)})
 
+# An explicit collision-OFF optical control: keep the solids present while
+# checking mesh scale, occlusion, jitter, zoom, placement pins and undo.
+# The stock merge-enabled controls below use the actual first-contact policy.
 func focused_sequence(subject: String, same_projection: bool) -> void:
 	app.create_experiment("orbit")
+	app.sim.collision_mode="ignore"
 	cmd("/暂停")
 	lab.set_process(false)
 	lab.celestial.update(1.0)
@@ -193,12 +197,14 @@ func projection_only_negative() -> void:
 	var orig: float = lab.visual_radius(sun)
 	var a := at(i)
 	var b := at(sun)
+	var snapshot:Dictionary=app.sim.snapshot()
+	var before:int=app.sim.bodies.size()
 	alt(a,true); drag(a,b); alt(b,false)
-	var cue = lab.placement_cue
-	ck("far-depth projected overlap does NOT invent an affected Sun nor a physical hit",
-		at(i).distance_to(at(sun))<0.1 and Sim.distance64(app.sim.bodies[i].p,app.sim.bodies[sun].p)>0.5
-		and is_equal_approx(lab.visual_radius(sun),orig) and app.sim.events.is_empty() and cue.visible and cue.occluded,
-		{"gap_AU":Sim.distance64(app.sim.bodies[i].p,app.sim.bodies[sun].p),"sun_radius":lab.visual_radius(sun)})
+	var ev:Dictionary={} if app.sim.events.is_empty() else app.sim.events.front()
+	ck("far-depth moved Earth visibly meets Sun and now coalesces (positive gap is not a veto)",
+		app.sim.bodies.size()==before-1 and ev.get("cause")=="display_disc_contact" and "太阳" in [ev.get("survivor"),ev.get("removed")] and "地球" in [ev.get("survivor"),ev.get("removed")])
+	cmd("/撤销")
+	ck("undo first contact restores the original fixed-view solar size and model",app.sim.snapshot()==snapshot and is_equal_approx(lab.visual_radius(slot("太阳")),orig))
 
 func vector(v: Vector3) -> Array: return [v.x,v.y,v.z]
 
@@ -257,47 +263,29 @@ func custom_contact(hit: bool) -> void:
 	frame(i,sun,fraction,true)
 	var baseline_meshes := live_meshes()
 	var start := at(i)
-	var first: Vector2 = lab.camera.unproject_position(center(sun)+lab.camera.global_basis.x*0.74)
-	alt(start,true); drag(start,first)
-	var cue = lab.placement_cue
-	var early_gap := Sim.distance64(live[i].p,live[sun].p)-touch
-	ck(name+" both chart meshes stay intact long before the real surfaces touch",
-		cue_for(cue,i) and same_meshes(baseline_meshes) and early_gap>0.08 and app.sim.events.is_empty(),
-		{"gap_au":early_gap,"moved_uid":cue.uid})
-	var end: Vector2 = at(sun) if not hit else lab.camera.unproject_position(center(sun)+lab.camera.global_basis.x*touch*lab.WORLD_PER_AU*0.70)
-	drag(first,end); alt(end,false)
-	var gap := Sim.distance64(live[i].p,live[sun].p)-touch
-	ck(name+" physical contact state is accurately distinguished in the same camera while paused",
-		same_meshes(baseline_meshes) and app.sim.events.is_empty()
-		and ((gap<0.0) if hit else absf(gap*149597870.7-59000.0)<80.0),
-		{"gap_km":gap*149597870.7})
-	var count: int = app.sim.bodies.size()
-	var joint_mass: float = live[i].m+live[sun].m
-	if not hit:
-		cmd("/工具 "+JSON.stringify({"name":"modify_property","arguments":{"name":name,
-			"property":"velocity","value":vector(Sim.vector(live[sun].v)+lab.camera.global_basis.x*210.0)}}))
-	app.local_command("/继续")
-	for _n in (1 if hit else 36):
-		app._physics_process(1e-7/app.SOLAR_YEARS_PER_SECOND)
-		if not app.sim.events.is_empty(): break
-	app.local_command("/暂停")
-	if hit:
-		var event: Dictionary = app.sim.events[0] if app.sim.events.size()==1 else {}
-		var fx = lab.get_node_or_null("StellarContact_1")
-		ck("true contact of newly added body is a real no-debris conservative stellar merge with local flash",
-			event.get("type")=="merge" and event.get("removed")==name and not event.has("fragment_uids") and slot(name)<0
-			and app.sim.bodies.size()==count-1 and absf(float(app.sim.bodies[slot("太阳")].m)-joint_mass)<1e-12
-			and fx!=null and not cue.visible)
-		await true_flash_shot(fx,slot("太阳"))
-	else:
-		var later: float = Sim.distance64(app.sim.bodies[i].p,app.sim.bodies[sun].p)-touch
-		ck("real 59,000 km tangential flyby stays intact after integrating and the gap grows",
-			app.sim.events.is_empty() and app.sim.bodies.size()==count and later>gap,
-			{"start_km":gap*149597870.7,"end_km":later*149597870.7})
-		cmd("/移除 "+name)
-		ck("explicit delete of newly added dragged body leaves no ghost pin or counterpart label",
-			slot(name)<0 and app.sim.bodies.size()==count-1 and not cue.visible and cue.uid<0
-			and is_equal_approx(lab.visual_radius(sun),float(baseline_meshes[int(app.sim.bodies[sun].uid)])))
+	var initial_count:int=live.size();var combined_mass:float=live[i].m+live[sun].m
+	var snapshot:Dictionary=app.sim.snapshot()
+	alt(start,true)
+	# Move in small actual mouse steps; check scale BEFORE contact, not on
+	# an index that may already denote a different UID after a merge.
+	var last:=start
+	var early_stable:=true
+	var end:=at(sun)
+	for n in range(1,33):
+		var nxt:=start.lerp(end,float(n)/32.)
+		drag(last,nxt);last=nxt
+		if not app.sim.events.is_empty():break
+		early_stable=early_stable and same_meshes(baseline_meshes)
+	alt(last,false)
+	var ev:Dictionary={} if app.sim.events.is_empty() else app.sim.events.front()
+	ck(name+" positions can be changed without shrinking either mesh on approach",early_stable)
+	ck(name+" visible disc first contact settles once with one whole survivor, no debris",
+		app.sim.bodies.size()==initial_count-1 and ev.get("cause")=="display_disc_contact" and ev.get("removed")==name and slot(name)<0 and not ev.has("fragment_uids") and absf(float(app.sim.bodies[slot("太阳")].m)-combined_mass)<1e-12)
+	var wave=lab.get_node_or_null("ConfirmedMergeWave_"+str(ev.get("event_id",-1)))
+	ck(name+" confirmed exposure exists independently of the event log",wave!=null)
+	await screenshot("custom-screen-contact-"+str(hit))
+	cmd("/撤销")
+	ck(name+" drag and contact roll back in one operation",app.sim.snapshot()==snapshot and slot(name)>=0)
 
 func run() -> void:
 	if not out.is_empty() and (DisplayServer.get_name()=="headless" or RenderingServer.get_current_rendering_method()!="forward_plus" or not DirAccess.dir_exists_absolute(out)):

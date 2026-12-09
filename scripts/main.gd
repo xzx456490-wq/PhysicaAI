@@ -50,6 +50,11 @@ var data_directory: String = "user://"
 var selected_id: int = -1
 var sample_clock: float = 0.0
 var ready_done: bool = false
+var disc_tracker = preload("res://scripts/solar_disc_contact_tracker.gd").new()
+var disc_scene_serial := -1
+var settling_discs := false
+var disc_previous:Dictionary={}
+var disc_projection:Array=[]
 var awaiting_key: bool = false
 var chat_pinned: bool = false
 var last_message_ms: int = 0
@@ -57,7 +62,7 @@ var last_status: String = ""
 var chart_embedded: bool = false
 # Private to this running experiment session: never serialised or sent to the model.
 const UNDO_LIMIT := 8
-const UNDO_LABELS := {"apply_scene_edits": "批量修改", "create_experiment": "创建或重置实验", "load_experiment": "载入实验", "start_impact_demo": "撞击演示", "start_black_hole_demo":"黑洞演示", "spawn_object": "添加物体", "remove_object": "移除天体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
+const UNDO_LABELS := {"display_disc_contact":"画面圆盘接触合并","apply_scene_edits": "批量修改", "create_experiment": "创建或重置实验", "load_experiment": "载入实验", "start_impact_demo": "撞击演示", "start_black_hole_demo":"黑洞演示", "spawn_object": "添加物体", "remove_object": "移除天体", "modify_property": "修改物体", "configure_system": "修改系统参数", "set_gravity": "修改重力", "set_paused": "切换暂停", "set_time_scale": "调整倍率"}
 var undo_stack: Array[Dictionary] = []
 var editing_drag := false
 var drag_recorded := false
@@ -70,10 +75,12 @@ var last_solar_step_issue: String = ""
 var impact_demo_previous_scale := -1.0
 
 func _ready() -> void:
+	process_priority=10 # sample the final live camera after Lab camera navigation
 	if OS.is_debug_build() and "--desktop-smoke" in OS.get_cmdline_user_args(): solar_only = false
 	solar_size_phrase.compile("^把\\s*(.{1,48}?)\\s*(?:的)?(体积|半径)\\s*(?:缩小到|缩小为|缩到|缩至|调整为|改成|改为|设为|变为)\\s*([0-9.+eE/％%－−-]+)\\s*(倍|公里|千米|km)?[。！!]?$")
 	router = Router.new(self)
 	sim.capture_collision_frames = solar_only
+	sim.display_contact_mode = solar_only
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--data-dir="):
 			data_directory = arg.trim_prefix("--data-dir=")
@@ -422,6 +429,7 @@ func create_experiment(which: String) -> void:
 	sim.initial_energy = sim.energy()
 	sim.rebaseline()
 	lab.freeze_rigids(sim.paused)
+	_seed_disc_contacts()
 	selected_id = -1
 	reset_solar_notices()
 	sample_clock = 0.0
@@ -436,6 +444,100 @@ func refresh_celestial_after_edit() -> void:
 	selected_id = lab.selected_id
 	if chart_embedded: chart.queue_redraw()
 
+# Called only after committed edits (the router owns their existing undo
+# transaction), after integration, or after navigation updates the real camera.
+# Never apply the screen rule to a staging model or a history/replay frame.
+func settle_display_contact_edits(edited_uids: Array, created_uids: Array = []) -> Array:
+	return _sample_disc_contacts(edited_uids,created_uids,true)
+
+func _seed_disc_contacts(saved:Dictionary={}) -> void:
+	disc_tracker.reset()
+	if not saved.is_empty(): disc_tracker.restore(saved)
+	if is_instance_valid(lab) and sim.mode=="orbit" and solar_only:
+		disc_tracker.observe(lab.contact_discs(),[],true)
+		disc_scene_serial=lab.contact_scene_serial
+		disc_previous=lab.contact_model_state()
+		disc_projection=lab.contact_view_signature()
+
+func _sample_disc_contacts(edited: Array=[], created: Array=[], committed_edit:=false) -> Array:
+	var out: Array = []
+	if not solar_only or sim.mode!="orbit" or replay_source!=null or settling_discs or not is_instance_valid(lab): return out
+	if disc_scene_serial!=lab.contact_scene_serial:
+		_seed_disc_contacts()
+	if sim.collision_mode!="merge": return out
+	settling_discs=true
+	if committed_edit:
+		var activated:=edited.duplicate()
+		for uid in created:
+			if not activated.has(uid): activated.append(uid)
+		var captured:Array=sim.settle_black_ball_edits(activated)
+		out.append_array(captured)
+		if not captured.is_empty(): refresh_celestial_after_edit()
+	var current:Dictionary=lab.contact_model_state()
+	if current==disc_previous and edited.is_empty() and created.is_empty():
+		settling_discs=false
+		return out
+	# Rebase the OLD geometry at the CURRENT camera before consuming this
+	# model update. Navigation/layout-only transitions can never destroy a
+	# body; motion in the very same camera update is not lost either.
+	var projection:Array=lab.contact_view_signature()
+	var changed:Dictionary={}
+	for uid in current:
+		if not disc_previous.has(uid) or current[uid]!=disc_previous[uid]: changed[uid]=true
+	for uid in edited: changed[uid]=true
+	for uid in created: changed[uid]=true
+	if projection!=disc_projection:
+		disc_tracker.observe(lab.contact_discs(disc_previous,true),[],true)
+	disc_projection=projection
+	disc_previous=current
+	var discs:Array=lab.contact_discs()
+	var by_uid:Dictionary={}
+	for d:Dictionary in discs: by_uid[int(d.uid)]=d
+	var hits:Array=disc_tracker.observe(discs,edited,false,changed)
+	var checkpoint:Dictionary={}
+	# Each pending edge was a real first touch in this sample. If one of its
+	# endpoints just merged, map it to its surviving UID and verify the new
+	# geometry; never mass-merge all currently overlapping unrelated pairs.
+	var remap:Dictionary={}
+	var touched:Dictionary={}
+	var shape_dirty:=false
+	for original in hits:
+		var uid_a:=int(original.a)
+		var uid_b:=int(original.b)
+		while remap.has(uid_a): uid_a=int(remap[uid_a])
+		while remap.has(uid_b): uid_b=int(remap[uid_b])
+		if uid_a==uid_b: continue
+		var hit:Dictionary=original
+		if touched.has(uid_a) or touched.has(uid_b):
+			if shape_dirty:
+				refresh_celestial_after_edit()
+				by_uid.clear()
+				for d:Dictionary in lab.contact_discs(): by_uid[int(d.uid)]=d
+				shape_dirty=false
+			if not by_uid.has(uid_a) or not by_uid.has(uid_b): continue
+			hit=disc_tracker.probe_pending(by_uid[uid_a],by_uid[uid_b])
+			if hit.is_empty(): continue
+		if not by_uid.has(uid_a) or not by_uid.has(uid_b): continue
+		if not committed_edit and checkpoint.is_empty(): checkpoint=capture_undo("display_disc_contact")
+		var ev:Dictionary=sim.settle_display_pair(uid_a,uid_b)
+		if ev.is_empty(): continue
+		out.append(ev)
+		remap[int(ev.removed_uid)]=int(ev.survivor_uid)
+		touched[int(ev.survivor_uid)]=true
+		shape_dirty=true
+		var left:Dictionary=by_uid[uid_a]
+		var right:Dictionary=by_uid[uid_b]
+		var pin:Vector2=left.center.lerp(right.center,float(left.radius)/maxf(1e-12,float(left.radius)+float(right.radius)))
+		lab.live_display_pins[int(ev.event_id)]={"pin":hit.get("pin",pin)}
+	if not out.is_empty():
+		# Change the scene now, even while paused. The FX consumer reads each
+		# fresh event once. Never replay the saved history to create an FX.
+		refresh_celestial_after_edit()
+		publish_solar_notices()
+		if not checkpoint.is_empty(): commit_undo(checkpoint)
+	settling_discs=false
+	return out
+
 func capture_undo(action: String) -> Dictionary:
 	# Whitelist model + presentation state, NOT request payloads, transcript, config or credentials.
 	lab.capture_rigids()
@@ -445,7 +547,7 @@ func capture_undo(action: String) -> Dictionary:
 	var native_bodies: Array = []
 	for body in lab.rigids:
 		native_bodies.append({"transform": body.transform, "sleeping": body.sleeping})
-	return {"action": action, "model": sim.snapshot(), "native_bodies": native_bodies,
+	return {"action": action, "disc_edges":disc_tracker.snapshot(), "model": sim.snapshot(), "native_bodies": native_bodies,
 		"softening": sim.softening, "collision_frames": sim.collision_frames.duplicate(), "sample_clock": sample_clock, "paths": packed_paths, "tick": lab.tick,
 		"view": lab.capture_view(true), "selected": selected_id, "chart": chart.metric, "embedded": chart_embedded,
 		"impact_demo_previous_scale": impact_demo_previous_scale}
@@ -495,6 +597,7 @@ func undo_last() -> Dictionary:
 	if not lab.paths.is_empty(): lab.trail_node.mesh = lab.ribbon_mesh(lab.paths, colors)
 	lab.update_visuals()
 	lab.restore_view(entry.view)
+	_seed_disc_contacts(entry.get("disc_edges",{}))
 	selected_id = entry.selected
 	lab.selected_id = selected_id
 	reset_solar_notices()
@@ -878,11 +981,12 @@ func start_impact_demo(black_hole := false) -> void:
 	center.x = lerpf(low.x, high.x, 0.67)
 	var width := maxf(0.005, low.distance_to(high) * 1.8)
 	if not lab.impact_demo_view([center.x, center.y, center.z], width, 0.25): lab.overview()
+	_seed_disc_contacts()
 	commit_undo(before)
 	if black_hole:
-		log_message(title,"10 太阳质量的黑洞。直落质点从 1 AU 处静止释放（仅测试落入黑球，不是完整地球），绕行行星从 1.5 AU 处获得切向速度；此后完全由积分决定。/黑洞状态 查询真实中心距与黑球，/撤销 返回原现场。普通有限半径天体还会发生近似潮汐解体，碎流碰到黑球才算吞入。")
+		log_message(title,"10 太阳质量的黑洞。直落质点从 1 AU 处静止释放（仅测试落入黑球，不是完整地球），绕行行星从 1.5 AU 处获得切向速度；此后完全由积分决定。/黑洞状态 查询真实中心距与黑球，/撤销 返回原现场。亮盘不是吞噬边界；天体实际碰到中央黑球才被吞入，不产生碎片。")
 		return
-	log_message("撞击演示", "已开始三颗假想天体的演示（%s× 慢动作），不是现实天体或实际天文预测。真接触时短闪，两个天体合并成一个，不生成碎片。只有合并体继续实算撞上下一目标，才产生第二次合并。Esc 收起聊天可完整看画面，/撤销 返回演示前的现场。" % solar_scalar(sim.time_scale))
+	log_message("撞击演示", "已开始三颗假想天体的演示（%s× 慢动作），不是现实天体或实际天文预测。确认接触后可见爆闪与扩散光波，两个天体合并成一个，不生成碎片。只有合并体继续实算撞上下一目标，才产生第二次合并。Esc 收起聊天可完整看画面，/撤销 返回演示前的现场。" % solar_scalar(sim.time_scale))
 
 # Read-only measurements, never predicted captures or decorative disc extents.
 func show_black_hole_status(label: String) -> void:
@@ -911,7 +1015,7 @@ func show_black_hole_status(label: String) -> void:
 		var gap_km := (r-limit)*Router.AU_KM
 		lines.append("距它最近的是%s：中心距 %s AU，距黑球表面 %s km；碰到黑球即吞噬。"%[closest.name,solar_scalar(r),solar_scalar(gap_km)])
 		var tide := Simulation.tidal_radius_au(hole,closest)
-		if tide>ball: lines.append("该天体的估计潮汐解体半径 %s AU；进入可碎裂，碎流碰到黑球才算吞入。"%solar_scalar(tide))
+		if tide>ball: lines.append("该天体的估计潮汐解体半径 %s AU；仅供参考，不触发碎裂；实际碰到中央黑球才吞入。"%solar_scalar(tide))
 	var captures := 0
 	var disruptions := 0
 	for e in sim.events:
@@ -1098,6 +1202,7 @@ func _physics_process(dt: float) -> void:
 	sim.step_live(model_dt)
 	lab.capture_rigids()
 	lab.update_visuals()
+	_sample_disc_contacts()
 	if solar_only:
 		selected_id = lab.selected_id  # Lab remaps the camera and selection by stable UID.
 		publish_solar_notices()
@@ -1119,6 +1224,8 @@ func reset_solar_notices() -> void:
 	last_solar_step_issue = sim.step_issue
 
 func solar_impact_line(event: Dictionary) -> String:
+	if event.get("cause")=="display_disc_contact":
+		return "#%d · %s 与 %s 的画面圆盘首次相接，已合并；这不是实测物理表面相撞。"%[int(event.event_id),event.survivor,event.removed]
 	if event.get("type")=="surface_transit":
 		return "#%d · %s 接触 %s 的外层，未吞入，两者仍在继续运动。"%[int(event.event_id),event.source_name,event.survivor]
 	if event.get("cause")=="tidal_disruption":
@@ -1149,6 +1256,7 @@ func publish_solar_notices() -> void:
 
 func _process(_dt: float) -> void:
 	if not ready_done: return
+	_sample_disc_contacts()
 	refresh_encounter_hint()
 	refresh_chat_actions()
 	if not transcript.visible or chat_pinned or prompt_box.has_focus() or ai.busy or awaiting_key: return
@@ -1353,6 +1461,7 @@ func load_experiment(path: String) -> Dictionary:
 	if sim.mode == "orbit" and result.data.has("encounter_scale_uids"):
 		lab.restore_scale_policy(result.data.encounter_scale_uids)
 	if solar_only: lab.overview()
+	_seed_disc_contacts()
 	lab.freeze_rigids(sim.paused)
 	sample_clock = 0.0
 	chart.queue_redraw()
@@ -1457,6 +1566,7 @@ func close_collision_replay() -> void:
 	lab.tick = saved.tick
 	lab.trail_node.mesh = lab.ribbon_mesh(lab.paths, colors)
 	lab.restore_view(saved.view)
+	_seed_disc_contacts(saved.get("disc_edges",{}))
 	selected_id = saved.selected
 	lab.selected_id = selected_id
 	chart.metric = saved.chart

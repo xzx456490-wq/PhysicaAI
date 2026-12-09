@@ -92,6 +92,7 @@ func mercury_side_case(system_names: Array) -> void:
 	cmd("/暂停")
 	var adjacent: Array = body("水星").p.duplicate()
 	adjacent[0] += 0.004
+	var mercury_mass:=float(body("水星").m)
 	var planted := tool("spawn_object",{"kind":"black_hole","name":HOLE,"position":adjacent,
 		"velocity":body("水星").v.duplicate(),"mass":0.001})
 	cmd("/总览"); cmd("/跳过")
@@ -99,23 +100,16 @@ func mercury_side_case(system_names: Array) -> void:
 	var before := bodies_metrics(names)
 	var eye := axes()
 	await screenshot("mercury-side-before",system_names+[HOLE])
+	var wake:Dictionary=app.sim.events.back() if not app.sim.events.is_empty() else {}
+	ck("creating a black ball already around Mercury immediately captures exactly Mercury",planted.ok and id("水星")<0 and app.sim.events.size()==1 and wake.get("type")=="capture" and wake.get("removed")=="水星" and absf(float(body(HOLE).m)-.001-mercury_mass)<1e-12)
+	var captured:Dictionary=app.sim.snapshot()
 	cmd("/工具 "+JSON.stringify({"name":"modify_property","arguments":{"name":HOLE,"property":"mass","value":10.0}}))
-	ck("actual Mercury-side case: magnitude update is display-local before continuing; no solver body disappears",
-		planted.ok and body(HOLE).m==10.0 and id("水星")>=0 and app.sim.events.is_empty() and axes()==eye
-		and identical_radii(before,bodies_metrics(names)),lab.capture_scale_policy())
+	ck("changing the survivor to absolute mass 10 does not credit Mercury twice or change distant discs",
+		body(HOLE).m==10.0 and id("水星")<0 and app.sim.events.size()==1 and axes()==eye and identical_radii(before,bodies_metrics(names)))
 	await screenshot("mercury-side-updated",system_names+[HOLE])
-	app.local_command("/继续")
-	app._physics_process(1e-6)
-	app.local_command("/暂停")
-	if not app.sim.events.is_empty():
-		var first: Dictionary = app.sim.events[0]
-		ck("same Mercury-side scene: the grown ball swallows Mercury whole, distant discs remain",
-			first.get("type")=="capture" and first.get("removed")=="水星" and id("水星")<0
-			and absf(body(HOLE).m-10.0-1.66012e-7)<1e-9
-			and identical_radii(before,bodies_metrics(names)),app.sim.events.size())
-	else:
-		ck("same Mercury-side scene: real capture was not disabled",false)
-	await screenshot("mercury-side-post-tide",system_names+[HOLE])
+	cmd("/撤销")
+	ck("undo absolute mass restores the post-capture snapshot, not an un-swallowed Mercury",app.sim.snapshot()==captured and id("水星")<0)
+	await screenshot("mercury-side-post-undo",system_names+[HOLE])
 
 func run() -> void:
 	if not out.is_empty() and (DisplayServer.get_name()=="headless" or RenderingServer.get_current_rendering_method()!="forward_plus" or not DirAccess.dir_exists_absolute(out)):

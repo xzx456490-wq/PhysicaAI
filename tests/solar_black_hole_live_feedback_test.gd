@@ -34,18 +34,12 @@ func live(m: float, beta: float, radial: bool, dt_model := 0.0) -> Array:
 		p[k]+=sr*(n[k]*4.0+side[k]*beta)
 		v[k]-=n[k]*900.0
 	cmd("/工具 "+JSON.stringify({"name":"spawn_object","arguments":{"kind":"black_hole","name":"穿越验收黑洞","mass":m,"position":p,"velocity":v}}))
-	if radial:
-		# Small draw radius (0.0001): the black ball (4e-5 AU) stays smaller
-		# than Rt, so the Sun is still disrupted before capture. With the
-		# default draw (0.14 -> ball 0.056 AU) the hole starts inside its own
-		# ball and the Sun would be captured whole at once.
-		app.sim.bodies.back().radius = 0.0001
 	cmd("/继续")
 	for i in 120:
 		var before: int=app.sim.events.size()
 		app._physics_process(dt_model/app.SOLAR_YEARS_PER_SECOND if dt_model>0.0 else ((1.0/120.0) if radial else 3e-7/app.SOLAR_YEARS_PER_SECOND))
 		if app.sim.events.size()!=before: batches.append(app.sim.events.size())
-		if (radial and app.sim.events.size()>=3) or (not radial and not app.sim.events.is_empty()) or app.sim.paused: break
+		if not app.sim.events.is_empty() or app.sim.paused: break
 	cmd("/暂停")
 	return batches
 
@@ -96,42 +90,18 @@ func run() -> void:
 		ck(diff>25,"actual capture brightens the scene",diff)
 		fx.set_phase(0.64)
 		await frame("03-real-capture-late")
-	live(10.0,0.0,true)
-	var exposures: Array=app.lab.find_children("TidalCaptureExposure_*","",false,false).filter(func(n):return not n.is_queued_for_deletion())
-	ck(app.sim.events.size()>=3 and exposures.size()==1,"tidal split followed by both captures before next draw retains measured afterimage",app.sim.events.size())
-	if exposures.is_empty(): quit(1); return
-	var mark=exposures[0]
-	mark.set_process(false)
-	var split: Dictionary=app.sim.events[0]
-	var hole_index: int=app.lab._body_index_by_uid(mark.hole_uid)
-	ck(hole_index>=0 and mark.split_id==int(split.event_id) and mark.origin_au==split.position and mark.endpoints.size()==2 and mark.releases.size()==2,"afterimage has true origin, both parcel releases and capture endpoints")
-	for hit: Dictionary in app.sim.events.slice(1):
-		var uid: int=hit.removed_uid
-		ck(mark.endpoints.get(uid)==hit.contact_position and app.lab._body_index_by_uid(uid)==-1,"accreted parcel cannot reappear as a live body",uid)
-	# Confirm per-event positions project correctly even after camera change,
-	# instead of assuming all old points follow the translated survivor.
-	cmd("/同框 穿越验收黑洞 地球")
-	cmd("/跳过")
-	app.lab.impact_demo_view(split.position,0.20,0.18)
-	app.lab.celestial.update(1.0)
-	mark.present_at(mark.born+420000)
-	ck(mark.visible and mark.label_text.contains("2/2") and mark.pins.size()==4,"both fragments are marked as accreted, not still orbiting",mark.label_text)
-	if not shots.is_empty():
-		for fl in app.lab.find_children("CaptureInfall*","",true,false):
-			fl.set_process(false)
-			fl.set_phase(0.28)
-		mark.hide()
-		var no_trace:=await frame("04-true-capture-flow-only")
-		mark.show()
-		mark.present_at(mark.born+420000)
-		var with_trace:=await frame("05-true-capture-with-tidal-exposure")
-		var changed:=samples(no_trace,with_trace,.05)
-		ck(changed>20,"measured origin and capture add a visible short exposure",changed)
-	mark.present_at(mark.born+2500001)
-	ck(not mark.visible and mark.is_queued_for_deletion(),"temporal evidence expires without changing the solver")
-	for cadence: float in [0.000012,0.000009]:
-		var batches:=live(10.0,0.0,true,cadence)
-		var marks: Array=app.lab.find_children("TidalCaptureExposure_*","",false,false).filter(func(n):return not n.is_queued_for_deletion())
-		ck(batches.size()>1 and marks.size()==1 and marks[0].endpoints.size()==2 and marks[0].label_text.contains("2/2"),"accretion count catches up across physics ticks before a drawn frame",batches)
+	# At the same initial radius the larger central black ball also absorbs
+	# the Sun as ONE body; no helper parcels, tidal split or mass left alive.
+	for cadence:float in [0.0,0.000012,0.000009]:
+		live(10.0,0.0,true,cadence)
+		var hits:Array=app.sim.events.filter(func(e):return e.type=="capture" and e.removed=="太阳")
+		ck(hits.size()==1 and app.sim.events.filter(func(e):return e.type=="fragment").is_empty(),"one whole solar capture at independent simulation cadence",cadence)
+		if hits.is_empty():continue
+		var hit: Dictionary=hits[0]
+		var slot:int=app.lab._body_index_by_uid(hit.survivor_uid)
+		ck(slot>=0 and is_equal_approx(float(app.sim.bodies[slot].m),11.0) and app.lab._body_index_by_uid(hit.removed_uid)<0,"Sun is gone, black hole gained exactly one solar mass")
+		var captures:Array=app.lab.find_children("CaptureInfall*","",true,false).filter(func(t):return not t.is_queued_for_deletion())
+		var old_exposures:Array=app.lab.find_children("TidalCaptureExposure_*","",true,false).filter(func(t):return not t.is_queued_for_deletion())
+		ck(captures.size()==1 and old_exposures.is_empty(),"one visible inward stream, no invented tidal history")
 	print("STAR_HOLE_GUI_DRAWS=",shader_draws)
 	quit(1 if fails else 0)

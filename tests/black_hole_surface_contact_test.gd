@@ -89,14 +89,14 @@ func go():
 	ck("contacts off gives no capture",off.events.is_empty() and off.bodies.size()==2)
 	# Follow actual accelerated radial motion; don't assign a captured mass fraction.
 	# Small draw radius (0.0001): the ball (4e-5 AU) stays smaller than Rt, so
-	# the Sun is still disrupted before it reaches the ball.
+	# the old tidal region is crossed first without disruption.
 	var big=scene(10.,[3.*R,0.,0.],[-400.,0.,0.],"star",0.0001)
 	var big_uid:int=big.bodies[1].uid
 	for i in 250:
 		if big.paused or big.bodies.size()==1: break
 		big.step(3.0/365.25/60.)
-	ck("massive hole disrupts Sun at Rt before the black ball",not big.events.is_empty() and big.events[0].get("cause")=="tidal_disruption" and count(big,"surface_transit")==0 and absf(big.events[0].separation_au-R*pow(10.,1./3.))<1e-9)
+	ck("massive hole keeps whole Sun through old tidal estimate and records only black-ball capture",big.events.size()==1 and count(big,"capture")==1 and count(big,"fragment")==0 and big.events[0].removed=="试验太阳")
 	var ledger:=[]
 	for e in big.events: ledger.append([e.type,e.time,e.mass_after])
-	ck("genuine subsequent ball captures, conserved mass/momentum and hole UID",big.bodies.size()==1 and count(big,"capture")==2 and not big.paused and big.bodies[0].uid==big_uid and absf(big.bodies[0].m-11.)<1e-10 and absf(big.bodies[0].v[0]*11.+4000.)<1e-6 and Store.validate(big.snapshot()).is_empty(),{"events":ledger,"issue":big.step_issue,"time":big.time})
+	ck("single black-ball capture conserves mass/momentum and hole UID",big.bodies.size()==1 and count(big,"capture")==1 and not big.paused and big.bodies[0].uid==big_uid and absf(big.bodies[0].m-11.)<1e-10 and absf(big.bodies[0].v[0]*11.+4000.)<1e-6 and Store.validate(big.snapshot()).is_empty(),{"events":ledger,"issue":big.step_issue,"time":big.time})
 	print("BLACK_HOLE_SURFACE_FAILURES=",failures);quit(1 if failures else 0)

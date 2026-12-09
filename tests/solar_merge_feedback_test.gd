@@ -52,42 +52,37 @@ func run() -> void:
 	lab.skip_flight()
 	var mercury: Dictionary = app.sim.bodies[id("水星")]
 	var earth: Dictionary = app.sim.bodies[id("地球")]
+	# Isolate the two participants; a third planet projected onto them could
+	# legitimately produce a second event under the all-pairs rule.
+	app.sim.bodies=[earth.duplicate(true),mercury.duplicate(true)]
+	app.sim.rebaseline();lab.setup();lab.update_visuals();app._seed_disc_contacts()
 	var span: float = mercury.physical_radius + earth.physical_radius
 	var m := S.vector(mercury.p)
 	var depth: Vector3 = Vector3(0,0,1)
-	pose(m*5.0,depth,0.007)
+	pose(lab.orbit_world(mercury.p),depth,1.65)
+	app._seed_disc_contacts()
 	check(arrange(mercury.p.map(func(x): return float(x)),mercury.v)==false,"identical centers remain rejected")
 	var real_gap_au := 59000.0/149597870.7
 	var x := m+depth*(span+real_gap_au)
-	check(arrange([x.x,x.y,x.z],mercury.v),"apply actual location and velocity together")
-	var screen_a: Vector2 = lab.camera.unproject_position(lab.bodies_visual[id("水星")].global_position)
-	var screen_b: Vector2 = lab.camera.unproject_position(lab.bodies_visual[id("地球")].global_position)
-	app.submit_chat("/继续")
-	app._physics_process(1e-6)
-	check(screen_a.distance_to(screen_b)<0.5 and app.sim.events.is_empty() and lab.impact_effects.is_empty(),"same screen coordinates and 59000 km behind do not touch or flash",screen_a.distance_to(screen_b))
-	app.submit_chat("/暂停")
-	mercury = app.sim.bodies[id("水星")]
-	var incoming: Array = mercury.v.duplicate()
-	incoming[0] = float(incoming[0])+520.0
-	var start := S.vector(mercury.p)-Vector3.RIGHT*float(span)*4.0
-	check(arrange([start.x,start.y,start.z],incoming) and lab.impact_effects.is_empty(),"paused setup doesn't fabricate a collision cue")
-	var control := S.new()
-	control.restore(app.sim.snapshot())
-	var dt: float = (10.0*span/520.0)/app.SOLAR_YEARS_PER_SECOND
-	app.submit_chat("/继续")
-	control.paused = false
-	control.capture_collision_frames = true
-	control.step(dt*app.SOLAR_YEARS_PER_SECOND)
-	app._physics_process(dt)
-	var events: Array = app.sim.events
-	var matches: bool = events.size()==1 and events[0].type=="merge" and not events[0].has("fragment_uids")
-	check(matches and app.sim.bodies.size()==9 and lab.impact_effects.size()==1,"actual high-speed sweep combines two planets, one pulse, and no fragments",events.size())
-	if not matches or lab.impact_effects.is_empty():
-		quit(1); return
-	check(app.sim.snapshot()==control.snapshot(),"visual presentation does not affect the solver")
-	var event: Dictionary = events[0]
+	var near_px:Vector2=lab.camera.unproject_position(lab.orbit_world([m.x,m.y,m.z]))
+	var moved_px:Vector2=lab.camera.unproject_position(lab.orbit_world([x.x,x.y,x.z]))
+	var mass_sum:float=float(earth.m)+float(mercury.m)
+	check(near_px.distance_to(moved_px)<.5 and absf((m.distance_to(x)-span)*149597870.7-59000.)<6., "separate real surfaces project to one point",[near_px,moved_px])
+	check(arrange([x.x,x.y,x.z],mercury.v),"apply visible projection edit through real batch tool")
+	var events:Array=app.sim.events
+	var matches:bool=events.size()==1 and events[0].type=="merge" and events[0].get("cause")=="display_disc_contact" and not events[0].has("fragment_uids")
+	check(matches and app.sim.bodies.size()==1 and lab.impact_effects.size()==1,"first visible projected overlap in a paused edit coalesces once, flashes and makes no fragments",events.size())
+	if not matches or lab.impact_effects.is_empty(): quit(1);return
+	var event:Dictionary=events[0]
+	# An independent offline physical integration at that very same gap must
+	# not spuriously report an overlap; display settlement is a sandbox rule.
+	var control:=S.new()
+	var left:Dictionary=earth.duplicate(true);var right:Dictionary=mercury.duplicate(true)
+	control.reset("orbit");control.bodies=[left,right]
+	left.p=[x.x,x.y,x.z];left.v=right.v.duplicate();control.rebaseline();control.step(1e-8)
+	check(control.bodies.size()==2 and control.events.is_empty(),"offline physical bodies remain separate at the measured 59000 km gap")
 	var slot: int = lab._body_index_by_uid(int(event.survivor_uid))
-	check(slot>=0 and absf(float(app.sim.bodies[slot].m)-(float(mercury.m)+float(earth.m)))<1e-16,"all incoming mass is in the one surviving body")
+	check(slot>=0 and absf(float(app.sim.bodies[slot].m)-mass_sum)<1e-16,"all incoming mass is in the one surviving body")
 	check(lab.find_children("FragmentAfterglow*","",true,false).is_empty() and lab.find_children("EjectaGrains*","",true,false).is_empty() and lab.find_children("DustCloud*","",true,false).is_empty(),"no ordinary-collision powder or afterglow node")
 	var recorded: Dictionary = app.sim.snapshot()
 	lab.set_process(false)

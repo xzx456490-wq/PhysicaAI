@@ -120,6 +120,13 @@ static func detail(body: Dictionary, id: int) -> Dictionary:
 		"density_kg_m3": float(body.m) * SOLAR_KG / (vol * 1e9) if vol > 0.0 else null,
 		"display_radius": body.radius, "position_au": body.p.duplicate(), "velocity_au_yr": body.v.duplicate()}
 
+# ValidationScene deliberately has no camera: evaluate picture-space contact
+# once, on the committed live edit, inside the same original undo transaction.
+func _settle_live_discs(edited:Array,created:Array=[])->Array:
+	if app is Node and app.has_method("settle_display_contact_edits"):
+		return app.settle_display_contact_edits(edited,created)
+	return []
+
 func solar_spawn(a: Dictionary, tx: Dictionary) -> Dictionary:
 	var sim = app.sim
 	if sim.bodies.size() >= 64: return fail("当前桌面沙盒最多64个天体")
@@ -128,10 +135,12 @@ func solar_spawn(a: Dictionary, tx: Dictionary) -> Dictionary:
 	if not vector_ok(a.position, 1e5) or not vector_ok(a.velocity, 1e4): return fail("位置须为三分量 AU（各≤1e5），速度须为三分量 AU/年（各≤1e4），均须为有限数")
 	# Resolve an anchor at execution time (a running planet may have moved
 	# several simulated days while the user was waiting for a model reply).
+	var parent_uid:=-1
 	if a.has("relative_to"):
 		var anchor_id := solar_index(sim.bodies, {"name":a.relative_to})
 		if anchor_id < 0: return fail("相对放置的参照天体不存在或名称不唯一。")
 		var anchor: Dictionary = sim.bodies[anchor_id]
+		if kind=="moon" and anchor.get("kind")=="planet":parent_uid=int(anchor.uid)
 		a = a.duplicate(true)
 		for k in 3:
 			a.position[k] = float(a.position[k]) + float(anchor.p[k])
@@ -163,12 +172,15 @@ func solar_spawn(a: Dictionary, tx: Dictionary) -> Dictionary:
 	stage(tx, "spawn_object")
 	var body := Simulation.body(label, mass, a.position, a.velocity, draw)
 	body.merge({"kind": kind, "physical_radius": phys, "uid": sim.allocate_uid()}, true)
+	if parent_uid>=0:body["parent_uid"]=parent_uid
 	sim.bodies.append(body)
 	sim.topology_revision += 1
 	sim.rebaseline()
 	app.refresh_celestial_after_edit()
 	var object := detail(body, sim.bodies.size() - 1)
-	return {"ok": true, "id": object.id, "uid": object.uid, "name": label, "object": object}
+	var collisions:=_settle_live_discs([], [int(body.uid)])
+	return {"ok":true,"id":solar_index(sim.bodies,{"uid":body.uid}),"uid":object.uid,"name":label,"object":object,
+		"created_state":object,"retained":solar_index(sim.bodies,{"uid":body.uid})>=0,"contact_events":collisions}
 
 func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 	var sim = app.sim
@@ -183,6 +195,8 @@ func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 	var body: Dictionary = sim.bodies[id]
 	var before := detail(body, id)
 	var copy := body.duplicate(true)
+	var physical_event:Dictionary={}
+	var contact_events:Array=[]
 	var edit_hit := {}
 	var black_hole: bool = before.kind == "black_hole"
 	var requested_draw := float(body.radius)
@@ -233,27 +247,23 @@ func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 			# drag across another body settles at the crossing point instead
 			# of teleporting through it. Velocities and clock are untouched.
 			edit_hit = sim.apply_swept_edit(id, body.p, a.value)
-			if edit_hit.is_empty() and app is Node and app.get("lab") != null:
-				# Display-contact rule (user decision 2026-12-09, "画面即判
-				# 定"): for the edited pair only, drawn discs touching on
-				# screen counts as contact while the true gap is inside
-				# near_band. The integrator is untouched: pairs that drift
-				# together in simulation never merge this way.
-				var partner: int = app.lab.edit_encounter.display_contact_partner(id)
-				if partner >= 0:
-					sim._merge(id, partner, sim.time)
-					edit_hit = {"other": partner, "fraction": 1.0, "kind": "merge", "display_contact": true}
+			if not edit_hit.is_empty():physical_event=sim.events.back()
 		sim.rebaseline()
 		app.refresh_celestial_after_edit()
+		contact_events=_settle_live_discs([int(copy.uid)])
 	var after_body := copy
 	var after_id := id
 	var edit_collision := {}
-	if not edit_hit.is_empty():
-		var ev: Dictionary = sim.events.back() if not sim.events.is_empty() else {}
-		edit_collision = {"kind": String(edit_hit.kind), "type": String(ev.get("type", "")),
+	var ev:Dictionary=physical_event
+	for entry in contact_events:
+		if int(entry.survivor_uid)==int(before.uid) or int(entry.removed_uid)==int(before.uid):
+			ev=entry
+			break
+	if not ev.is_empty():
+		edit_collision = {"kind": String(ev.get("type","")), "type": String(ev.get("type", "")),
 			"event_id": int(ev.get("event_id", 0)), "survivor": String(ev.get("survivor", "")),
 			"removed": String(ev.get("removed", "")),
-			"display_contact": bool(edit_hit.get("display_contact", false))}
+			"display_contact": ev.get("cause","")=="display_disc_contact"}
 		var idx := solar_index(sim.bodies, {"uid": before.uid})
 		if idx >= 0:
 			after_body = sim.bodies[idx]
@@ -266,7 +276,7 @@ func solar_edit(a: Dictionary, tx: Dictionary) -> Dictionary:
 	return {"ok": true, "id": id, "uid": before.uid, "name": before.name, "property": prop, "value": a.value,
 		"mass_policy": policy if prop in SIZE_PROPERTIES else "not_applicable", "before": before, "after": detail(after_body, after_id),
 		"display_scale_limited": float(copy.radius) != requested_draw, "requested_display_radius": requested_draw,
-		"edit_collision": edit_collision,
+		"edit_collision": edit_collision,"contact_events":contact_events,
 		"display_note": "夸张显示比例已达渲染范围，但物理半径与质量仍按实际计算" if float(copy.radius) != requested_draw else "显示半径已按比例更新"}
 
 func solar_remove(a: Dictionary, tx: Dictionary) -> Dictionary:
@@ -302,9 +312,13 @@ func apply_scene_edits(a: Dictionary, tx: Dictionary) -> Dictionary:
 	stage_scene.sim = Simulation.new()
 	stage_scene.sim.restore(original)
 	stage_scene.sim.softening = live.softening
+	stage_scene.sim.display_contact_mode=live.display_contact_mode
 	var validator = get_script().new(stage_scene)
 	var operations: Array = []
 	var moving: Array = []
+	var touched:Array=[]
+	var created:Array=[]
+	var contact_events:Array=[]
 	for n in edits.size():
 		var item = edits[n]
 		if not item is Dictionary or item.size() != 2 or not item.get("tool") in BATCH_EDIT_NAMES or not item.get("arguments") is Dictionary:
@@ -312,6 +326,8 @@ func apply_scene_edits(a: Dictionary, tx: Dictionary) -> Dictionary:
 		var checked: Dictionary = validator.execute(item.tool,item.arguments)
 		if not checked.ok: return fail("第 %d 项无效：%s；整组未执行。" % [n+1,checked.error])
 		operations.append(checked)
+		if item.tool=="spawn_object":created.append(int(checked.uid))
+		elif item.tool=="modify_property" and checked.before!=checked.after:touched.append(int(checked.uid))
 		if item.tool == "modify_property" and checked.property == "position" and checked.before != checked.after:
 			moving.append(checked.uid)
 	var edited: Dictionary = stage_scene.sim.snapshot()
@@ -331,7 +347,8 @@ func apply_scene_edits(a: Dictionary, tx: Dictionary) -> Dictionary:
 		live.softening = kept_softening
 		live.collision_frames.assign(kept_history)
 		app.refresh_celestial_after_edit()
-	return {"ok":true,"edits_count":edits.size(),"operations":operations,"model_time":live.time,"changed":edited != original}
+		contact_events=_settle_live_discs(touched,created)
+	return {"ok":true,"contact_events":contact_events,"edits_count":edits.size(),"operations":operations,"model_time":live.time,"changed":edited != original}
 
 # Pair work is one full n·(n−1)/2 charge per orbital substep or post-contact
 # rescan, measured by Simulation before each pass, not a count of individual

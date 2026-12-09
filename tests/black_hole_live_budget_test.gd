@@ -13,13 +13,11 @@ func go():
 	app.submit_chat("/暂停")
 	var sun:Dictionary=app.sim.bodies[0]
 	var r:float=sun.physical_radius
-	var cmd:="/添加 黑洞 径向黑洞 10 %.13f %.13f %.13f %.13f %.13f %.13f"%[float(sun.p[0])+3.*r,sun.p[1],sun.p[2],sun.v[0],sun.v[1],sun.v[2]]
-	app.submit_chat(cmd)
-	# Small draw radius (0.0001): the black ball (4e-5 AU) stays smaller than
-	# Rt, so the Sun is still disrupted before capture. With the default draw
-	# (0.14 -> ball 0.056 AU) the hole starts inside its own ball and the Sun
-	# would be captured whole at once, under the 2026-12-09 black-ball rule.
-	app.sim.bodies.back().radius = 0.0001
+	# Provide the small draw size on creation. With the default large black
+	# ball, this close position should immediately capture the Sun while paused.
+	var birth:Dictionary=app.router.execute("spawn_object",{"kind":"black_hole","name":"径向黑洞","mass":10.,"radius":.0001,
+		"position":[float(sun.p[0])+3.*r,sun.p[1],sun.p[2]],"velocity":sun.v.duplicate()})
+	ck("validated bottom/AI router accepts small black ball",birth.ok)
 	var seed:Dictionary=app.sim.snapshot();var n:int=app.sim.bodies.size()
 	ck("paused bottom command created hole, no fabricated event",n==11 and app.sim.paused and app.sim.events.is_empty(),app.transcript.get_parsed_text().right(150))
 	if n!=11: quit(1);return
@@ -30,11 +28,8 @@ func go():
 	for i in 12:
 		strict.step(dt)
 		if strict.paused: break
-	# The radial infall no longer stresses the substep budget: the black ball
-	# (4e-5 AU) stops the fall 135x farther out than Rs, so disruption plus
-	# both captures finish in 157 substeps, inside the 256 cap. The infall
-	# must therefore complete its full requested time instead of pausing.
-	ck("black-ball infall fits the substep budget and completes full requested time",not strict.paused and strict.step_issue.is_empty() and absf(strict.time-12.*dt)<1e-12 and strict.events.size()==3,{"time":strict.time,"issue":strict.step_issue})
+	# The black ball ends radial infall before the substep budget is exhausted.
+	ck("black-ball infall fits the substep budget and completes full requested time",not strict.paused and strict.step_issue.is_empty() and absf(strict.time-12.*dt)<1e-12 and strict.events.size()==1 and strict.events[0].type=="capture",{"time":strict.time,"issue":strict.step_issue})
 	# The explicit guard itself is covered by a tight circular orbit just
 	# outside the ball: ~1200 orbits per 3-minute step need far more than
 	# 256 substeps, so the step must pause and report partial progress.
@@ -64,7 +59,7 @@ func go():
 	for b in app.sim.bodies:
 		if b.uid==uid: hole=b
 	ck("real /continue ticks advance exact time without hard-pause at the black-ball capture",not app.sim.paused and app.sim.step_issue.is_empty() and per_tick_zero==0 and ticks>=1 and absf(app.sim.time-dt*ticks)<1e-9,{"ticks":ticks,"time":app.sim.time,"cap":Sim.LIMIT_STEPS,"issue":app.sim.step_issue})
-	ck("slow radial infall advances to both physical captures in actual app",born==1 and captured==2 and app.sim.bodies.size()==9+1 and not hole.is_empty() and absf(float(hole.m)-11.0)<1e-10 and Store.validate(app.sim.snapshot()).is_empty(),{"captures":captured,"remaining":app.sim.bodies.size(),"hole_m":hole.get("m")})
+	ck("slow radial infall ends in one whole-star black-ball capture, no fragments",born==0 and captured==1 and app.sim.bodies.size()==9+1 and not hole.is_empty() and absf(float(hole.m)-11.0)<1e-10 and Store.validate(app.sim.snapshot()).is_empty(),{"captures":captured,"remaining":app.sim.bodies.size(),"hole_m":hole.get("m")})
 	app._physics_process(-1.)
 	ck("live path still hard-stops a negative step",app.sim.paused and not app.sim.step_issue.is_empty(),app.sim.step_issue)
 	print("BLACK_HOLE_LIVE_BUDGET_FAILURES=",fails);quit(1 if fails else 0)

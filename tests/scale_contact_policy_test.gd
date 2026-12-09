@@ -201,6 +201,8 @@ func natural_flyby_from_chart() -> void:
 	var prior_a:=radius("甲星")
 	var prior_b:=radius("乙星")
 	ck(prior_a>ar*2 and prior_b>br*2, "unselected natural flyby starts outside the band with unmodified chart geometry")
+	var outside:=S.new()
+	outside.restore(sim.snapshot()); outside.display_contact_mode=false; outside.paused=false
 	var min_sep := INF
 	var stable := true
 	var retreat := false
@@ -218,9 +220,10 @@ func natural_flyby_from_chart() -> void:
 	ck(stable and true_gap_km>100000.0,
 		"natural flyby passes within overlapping artistic radii without squeezing either fixed-camera mesh",
 		{"closest_au":min_sep,"physical_surface_gap_km":true_gap_km})
-	ck(retreat and app.sim.events.is_empty() and sim.step_issue.is_empty(),
-		"same real flyby physically misses and retreats without rebound or a collision",
-		{"closest_au":min_sep,"final_au":S.distance64(a.p,b.p)})
+	var event:Dictionary={} if sim.events.is_empty() else sim.events[0]
+	ck(not retreat and sim.bodies.size()==1 and event.get("cause")=="display_disc_contact" and event.get("type")=="merge" and not event.has("fragment_uids"),"the visible flyby settles at first illustrated contact while still physically separated",event.get("cause"))
+	for j in 330: outside.step(.001)
+	ck(outside.events.is_empty() and outside.bodies.size()==2 and outside.bodies[1].p[0]>.26,"same initial physical orbit in a stand-alone measurement passes without touching")
 
 func projection(remote: bool) -> void:
 	fresh()
@@ -248,60 +251,24 @@ func projection(remote: bool) -> void:
 		{"tool":"modify_property","arguments":{"name":"火星","property":"position","value":xyz}}]})
 	app.prompt_box.text_submitted.emit(place_command)
 	lab.update_visuals(); lab.update_camera()
-	eye=absolute_au(camera.global_position)
-	var a:Vector3=lab.bodies_visual[e].global_position
-	var b:Vector3=lab.bodies_visual[v].global_position
-	var actual_a:=camera.unproject_position(a)
-	var actual_b:=camera.unproject_position(b)
-	var px:=actual_a.distance_to(actual_b)
-	var gap:float=(distance(app.sim.bodies[e].p,app.sim.bodies[v].p)-rr)*KM
-	var expected_a:=pinhole(app.sim.bodies[e].p,eye,camera)
-	var expected_b:=pinhole(app.sim.bodies[v].p,eye,camera)
-	var world_error:=anchor_error_world(lab.bodies_visual[e],xyz)
 	var group:="30 AU" if remote else "inner system"
-	ck(px<0.30 and absf(gap-59000.0)<25.0 and app.sim.events.is_empty(),
-		group+" different arbitrary planets align on the same pixel with about 59,000 km of vacuum",
-		{"pixels":px,"three_d_surface_gap_km":gap,"origin_au":origin()})
-	ck(app.undo_stack.size()==mini(revision+1,app.UNDO_LIMIT)
-		and app.undo_stack.back().action=="apply_scene_edits" and world_error<1e-6 and distance(xyz,app.sim.bodies[e].p)<1e-12,
-		group+" live batch took effect immediately with no displaced visual anchor",{"world_error":world_error})
-	ck(expected_a.distance_to(expected_b)<0.03
-		and expected_a.distance_to(actual_a)<0.05 and expected_b.distance_to(actual_b)<0.05
-		and absf(gap-wanted_gap)<0.01 and ((absf(float(origin()[0])-30.0)<1e-4) if remote else true),
-		group+" independent 64-bit projection and local native camera agree on both model positions",
-		{"pinhole_a_px":str(expected_a),"pinhole_b_px":str(expected_b),"node_a_px":str(actual_a),"node_b_px":str(actual_b)})
-	var expires := Time.get_ticks_msec()+500
-	var expected_label:="表面间距 %d km" % int(wanted_gap)
-	# Use the live bottom bar refresh. Don't force/prime the encounter ruler.
-	while not (app.encounter_hint.is_visible_in_tree() and expected_label in app.encounter_hint.text) and Time.get_ticks_msec()<expires:
-		await process_frame
-	var txt:String=app.encounter_hint.text
-	ck(app.encounter_hint.is_visible_in_tree() and "火星" in txt and "金星" in txt and expected_label in txt and "仅投影重合" in txt and "未碰撞" in txt and absf(lab.edit_encounter.gap_km-gap)<1.0,
-		group+" actual in-chat line explains same-pixel conjunction and physical gap",txt)
-	if not shots.is_empty(): await save_frame("aligned-%d-km-apart" % int(wanted_gap))
-	app.prompt_box.text_submitted.emit("/撤销")
-	ck(app.sim.snapshot()==snap,group+" one undo restores the actual model, not just its label")
-	# Resume/pause have their own undo entries. Replay the same command after
-	# checking the batch's atomic undo, then actually integrate the miss.
-	app.prompt_box.text_submitted.emit(place_command)
-	var before_step: float=app.sim.time
-	var body_count: int=app.sim.bodies.size()
-	app.prompt_box.text_submitted.emit("/继续")
-	app._physics_process(0.0000001)
-	ck(distance(xyz,app.sim.bodies[e].p)<1e-6 and app.sim.time>before_step
-		and app.sim.bodies.size()==body_count and app.sim.events.is_empty() and lab.impact_effects.is_empty(),
-		group+" actual integration through the projection-only miss creates no contact or flash")
-	app.prompt_box.text_submitted.emit("/暂停")
-	var ok:Dictionary=move("火星",offset(center,ray,rr*0.86))
-	var bvel:Array=app.sim.bodies[v].v.duplicate()
-	app.run_tool("modify_property",{"name":"火星","property":"velocity","value":bvel},false)
-	app.prompt_box.text_submitted.emit("/继续"); app._physics_process(0.0000001)
-	var event:Dictionary={} if app.sim.events.is_empty() else app.sim.events[-1]
-	ck(ok.ok and event.get("type","")=="merge" and not event.has("fragment_uids")
-		and "火星" in [event.get("survivor"),event.get("removed")] and "金星" in [event.get("survivor"),event.get("removed")]
-		and lab.impact_effects.size()==1,
-		group+" same actual planets genuinely contact after resume; solver not the image triggers it",
-		{"type":event.get("type"),"effects":lab.impact_effects.size()})
+	var event:Dictionary={} if app.sim.events.is_empty() else app.sim.events.back()
+	ck(event.get("cause")=="display_disc_contact" and event.get("type")=="merge" and not event.has("fragment_uids") and app.sim.bodies.size()==snap.bodies.size()-1,group+" aligned opaque discs merge at positive gap; not reported as physical impact",event.get("cause"))
+	if app.sim.collision_frames.is_empty(): ck(false,"actual event has no stored before frame");return
+	var pair:Array=app.sim.collision_frames.back().before.bodies
+	var from:Dictionary={};var to:Dictionary={}
+	for obj in pair:
+		if obj.name=="火星":from=obj
+		if obj.name=="金星":to=obj
+	if from.is_empty() or to.is_empty(): ck(false,"wrong interaction pair");return
+	var actual_gap:float=(distance(from.p,to.p)-rr)*KM
+	ck(absf(actual_gap-wanted_gap)<.01 and distance(xyz,from.p)<1e-12 and distance(center,to.p)<1e-12,group+" actual mass centres from event's pre-merge snapshot are ~59,000 km apart at surface",actual_gap)
+	ck(pinhole(from.p,eye,camera).distance_to(pinhole(to.p,eye,camera))<.05,group+" independent float64 pinhole verifies same screen position before settlement")
+	ck(app.undo_stack.size()==mini(revision+1,app.UNDO_LIMIT) and app.undo_stack.back().action=="apply_scene_edits",group+" one transaction for the whole live edit")
+	app.prompt_box.text_submitted.emit("/继续"); app._physics_process(.0000001)
+	ck(app.sim.events.size()==1 and app.sim.time>snap.time,group+" running again doesn't repeat the same first touch")
+	app.prompt_box.text_submitted.emit("/撤销");app.prompt_box.text_submitted.emit("/撤销")
+	ck(app.sim.snapshot()==snap,group+" undo restores the entire state exactly")
 
 func run():
 	if not shots.is_empty():

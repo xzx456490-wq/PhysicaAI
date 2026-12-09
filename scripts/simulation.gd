@@ -14,6 +14,9 @@ const RS_AU_PER_SOLAR = 1.97413e-8 # 2GM_sun/c², AU
 var events: Array = []
 # Non-terminal material contacts: at most one cue per entry, independent of draw radius.
 var _surface_transits := {}
+# Desktop viewport owns ordinary disc contacts; numerical experiments stay
+# camera-independent. Runtime presentation policy is not part of saved physics.
+var display_contact_mode:bool=false
 var collision_mode: String = "merge"
 var step_issue: String = ""
 var last_orbit_work: int = 0
@@ -299,7 +302,46 @@ static func _bisector(v: Array, fallback: Array) -> Array:
 	var n := sqrt(_dot(v, v))
 	return [v[0]/n, v[1]/n, v[2]/n] if n > 0.0 else fallback.duplicate()
 
-func _merge(i: int, j: int, event_time: float) -> void:
+# Only the display observer may request this rule. Always resolve by stable
+# UID, never old array position, because a prior touch can remove a body.
+func settle_display_pair(a_uid:int,b_uid:int)->Dictionary:
+	if mode!="orbit" or collision_mode!="merge" or a_uid==b_uid:return {}
+	var a:=-1
+	var b:=-1
+	for i in bodies.size():
+		if int(bodies[i].uid)==a_uid:a=i
+		elif int(bodies[i].uid)==b_uid:b=i
+	if a<0 or b<0 or _bh(bodies[a]) or _bh(bodies[b]):return {}
+	_merge(a,b,time,"display_disc_contact")
+	return events.back()
+
+# Creating/resizing a black hole while paused has no integration chord.
+# Resolve only current 3D black-ball contact. Re-scan on each capture so
+# the merged ball can grow; at most n-1 real captures (no fragments).
+func settle_black_ball_edits(uids:Array)->Array:
+	var settled:Array=[]
+	if mode!="orbit" or collision_mode!="merge" or uids.is_empty():return settled
+	var affected:Dictionary={}
+	for id in uids:affected[int(id)]=true
+	for _scan in bodies.size():
+		var found:=false
+		for i in bodies.size():
+			for j in range(i+1,bodies.size()):
+				var x:Dictionary=bodies[i];var y:Dictionary=bodies[j]
+				if not (affected.has(int(x.uid)) or affected.has(int(y.uid))):continue
+				if not (_bh(x) or _bh(y)):continue
+				if distance64(x.p,y.p)>_contact(x,y):continue
+				_merge(i,j,time)
+				var e:Dictionary=events.back()
+				settled.append(e)
+				affected[int(e.survivor_uid)]=true
+				found=true
+				break
+			if found:break
+		if not found:break
+	return settled
+
+func _merge(i: int, j: int, event_time: float, cause:String="") -> void:
 	var a: Dictionary = bodies[i]
 	var b: Dictionary = bodies[j]
 	var capture := _bh(a) or _bh(b)
@@ -367,6 +409,7 @@ func _merge(i: int, j: int, event_time: float) -> void:
 		"mass_after": combined, "position": center.duplicate(), "contact_position": contact_position, "impact_energy": impact_energy, "impact_speed": speed,
 		"binding_estimate": binding, "coupled_energy": coupled, "incidence": incidence, "projectile_mass_fraction": mass_ratio,
 		"impact_direction": direction, "contact_normal": normal, "parent_event_ids": parent_ids, "generation": generation}
+	if not cause.is_empty():record["cause"]=cause
 	bodies.remove_at(j)
 	record["measurement"] = CollisionTimeline.after_contact(measurement,bodies,a,g_constant,softening)
 	_remember_event(record,contact_before,event_time)
@@ -408,7 +451,7 @@ func _valid_orbit_state() -> bool:
 # relocation, not integrated motion, so it never passes through that check:
 # dragging Mercury across Earth used to overwrite p and lose the crossing.
 # These two functions route an edit through the SAME thresholds the
-# integrator uses (material contact, tidal radius), so an edit cannot do
+# integrator uses (material or opaque black-ball contact), so an edit cannot do
 # what the physics would forbid.
 # Paused vs running: the settlement is identical in both cases and invents no
 # energy. The body is moved to the crossing point, its velocity is left
@@ -418,22 +461,19 @@ func _valid_orbit_state() -> bool:
 # Idea borrowed from REBOUND (hannorein/rebound, GPL-3.0,
 # https://github.com/hannorein/rebound): every relocation is checked against
 # the existing contact test, and a crossing is resolved with the same
-# merge/tidal/capture routines as integrated motion. Only the idea is borrowed;
+# merge/capture routines as integrated motion. Only the idea is borrowed;
 # the implementation below is original and follows this file's conventions.
 func sweep_move(index: int, from_p: Array, to_p: Array) -> Dictionary:
+	if collision_mode!="merge":return {}
 	var self_b: Dictionary = bodies[index]
 	var earliest := 1.0
 	var hit := {}
 	for j in bodies.size():
 		if j == index: continue
 		var other: Dictionary = bodies[j]
-		var material := _contact(self_b, other)
-		var tide := tidal_radius_au(self_b, other)
-		var r := maxf(material, tide)
-		var kind := "tide" if tide > material else "merge"
-		# No envelope branch: under the black-ball rule the envelope sphere
-		# (R + Rs) always lies inside the capture sphere (R + black ball),
-		# so an edit crossing the envelope is already a capture crossing.
+		if display_contact_mode and not (_bh(self_b) or _bh(other)):continue
+		var r := _contact(self_b,other)
+		var kind := "merge"
 		if r <= 0.0: continue
 		# Segment-sphere in the relative frame: rel(t) = s + t*u with
 		# s = other - from, u = from - to. Same algebra as the integrator's
@@ -454,7 +494,7 @@ func sweep_move(index: int, from_p: Array, to_p: Array) -> Dictionary:
 		var disc := bb * bb - aa * cc
 		if disc < 0.0: continue
 		var frac := cc / (-bb + sqrt(disc))
-		if frac >= 0.0 and frac < earliest:
+		if frac >= 0.0 and (frac < earliest or (frac == earliest and hit.is_empty())):
 			earliest = frac
 			hit = {"other": j, "fraction": frac, "kind": kind}
 	return hit
@@ -474,17 +514,13 @@ func apply_swept_edit(index: int, from_p: Array, to_p: Array) -> Dictionary:
 		at.append(lerpf(float(from_p[k]), float(to_p[k]), f))
 	bodies[index].p = at
 	var other := int(hit.other)
-	match String(hit.kind):
-		"tide": _disrupt(index, other, time)
-		_: _merge(index, other, time)
+	_merge(index,other,time)
 	return hit
 
 # One pair scan simultaneously chooses the local step and checks for contact.
 # Capping by both r/v and sqrt(r³/GM) resolves fast fly-bys, not just circular orbits.
 func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 	var h := minf(remaining, 0.002)
-	var tidal_pair := Vector2i(-1,-1)
-	var deepest := -1.0
 	for i in bodies.size():
 		var a: Dictionary = bodies[i]
 		for j in range(i + 1, bodies.size()):
@@ -493,24 +529,12 @@ func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 			var dy: float = b.p[1] - a.p[1]
 			var dz: float = b.p[2] - a.p[2]
 			var r2 := dx * dx + dy * dy + dz * dz
-			if collision_mode == "merge":
+			if collision_mode == "merge" and (not display_contact_mode or _bh(a) or _bh(b)):
 				var contact := _contact(a, b)
 				if contact > 0.0 and r2 <= contact * contact:
 					_merge(i, j, time)
 					return -1.0 # Rescan: topology changed at the current time.
-				var tide := tidal_radius_au(a,b)
-				if tide > contact and r2 <= tide*tide:
-					# Initial conditions may overlap several tidal zones. Honour any
-					# actual material/horizon contact first, then strongest penetration.
-					var penetration := tide*tide / maxf(r2,1e-300)
-					if penetration > deepest:
-						deepest = penetration
-						tidal_pair = Vector2i(i,j)
-				var boundary := maxf(contact,tide)
-				# No envelope branch: under the black-ball rule the envelope
-				# sphere (R + Rs) always lies inside the capture sphere
-				# (R + black ball), so a pair inside the envelope is already
-				# merged by the contact check above, never recorded as a transit.
+				var boundary := contact
 				if boundary > 0.0 and r2 < 4.0 * (boundary * boundary + softening * softening):
 					near_pairs.append(Vector2i(i, j))
 			var eff2 := r2 + softening * softening
@@ -522,9 +546,6 @@ func _orbital_slice(remaining: float, near_pairs: Array) -> float:
 			var vv := vx * vx + vy * vy + vz * vz
 			if vv > 0.0:
 				h = minf(h, 0.12 * sqrt(eff2 / vv))
-	if tidal_pair.x >= 0:
-		_disrupt(tidal_pair.x,tidal_pair.y,time)
-		return -1.0
 	return h
 
 # Only the interactive clock may voluntarily advance less than a requested
@@ -610,17 +631,10 @@ func _step_orbit(dt: float, live_tick := false) -> void:
 		var earliest := 1.0
 		var pair_i := -1
 		var pair_j := -1
-		var entry_kind:=""
 		for pair in near_pairs:
 			var i: int = pair.x
 			var j: int = pair.y
-			var material := _contact(bodies[i],bodies[j])
-			var tide := tidal_radius_au(bodies[i],bodies[j])
-			var r := maxf(material,tide)
-			var kind:="tide" if tide>material else "merge"
-			# No envelope branch: under the black-ball rule the envelope sphere
-			# (R + Rs) always lies inside the capture sphere (R + black ball),
-			# so a crossing of the envelope is already a capture crossing.
+			var r := _contact(bodies[i],bodies[j])
 			if r <= 0.0: continue
 			var aa := 0.0
 			var bb := 0.0
@@ -639,15 +653,13 @@ func _step_orbit(dt: float, live_tick := false) -> void:
 				earliest = frac
 				pair_i = i
 				pair_j = j
-				entry_kind=kind
 		if pair_i >= 0:
 			for i in bodies.size():
 				for k in 3:
 					bodies[i].p[k] = lerpf(old_p[i][k], bodies[i].p[k], earliest)
 					bodies[i].v[k] = lerpf(old_v[i][k], bodies[i].v[k], earliest)
 			h *= earliest
-			if entry_kind=="tide": _disrupt(pair_i,pair_j,time+h)
-			else: _merge(pair_i, pair_j, time + h)
+			_merge(pair_i,pair_j,time+h)
 		time += h
 		remaining -= h
 		if not step_issue.is_empty(): return

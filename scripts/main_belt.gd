@@ -84,8 +84,12 @@ func sync(sim) -> void:
 	else:
 		if not _cpu_active:
 			_activate_cpu(sim, sun, perts, t)
-		_advance_cpu(sim, sun, perts, t)
-		_apply_cpu_offsets()
+			_apply_cpu_offsets()
+		elif t!=_cpu_time:
+			# With a stationary simulation clock neither a position nor capture
+			# changed; don't submit 696 identical MultiMesh transforms per draw.
+			_advance_cpu(sim, sun, perts, t)
+			_apply_cpu_offsets()
 	# The shader's Kepler clock follows the integrated clock while the CPU
 	# layer is active, so the base position and the offset always share one
 	# time; otherwise it follows the simulation clock as before. If the clock

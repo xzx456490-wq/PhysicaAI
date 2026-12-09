@@ -21,7 +21,11 @@ func scenario(hit: bool) -> void:
 
 func launch(label: String, n: Vector3, hit: bool, target_event_count: int) -> void:
 	var b: Dictionary = app.sim.bodies[0]
-	var r := 0.0065
+	var r := 0.0065 if hit else 0.45
+	if not hit:
+		n=app.lab.camera.global_basis.x
+		# Keep both imaged discs visibly apart as well as physically separated.
+		app.lab.distance=8.5;app.lab.update_camera()
 	var p := Vector3(b.p[0],b.p[1],b.p[2]) + n*r
 	var v := Vector3(b.v[0],b.v[1],b.v[2])
 	v += (-n*60.0 if hit else n.cross(Vector3.UP).normalized()*sqrt(float(app.sim.g_constant)/r))

@@ -27,7 +27,7 @@ func body_at(label:String,m:float,p:Array,v:Array,draw:float,phys:float,kind:Str
 	return b
 func scene(bodies:Array)->Sim:
 	var s:=Sim.new(); s.reset()
-	for b in bodies: b.merge({"uid":s.allocate_uid()})
+	for b in bodies: b.uid=s.allocate_uid()
 	s.bodies=bodies;s.rebaseline();return s
 func count(s,t:String)->int:
 	var n:=0
@@ -55,17 +55,29 @@ func go():
 		s2.step(0.0002)
 		if not s2.events.is_empty(): break
 	ck("circular orbit just outside the ball does not capture",s2.events.is_empty() and s2.bodies.size()==2 and not s2.paused,{"time":s2.time,"issue":s2.step_issue})
-	# 3. A tidal parcel is captured when its centre reaches the ball.
-	# Small draw (0.0001) so the ball (4e-5 AU) is smaller than Rt and the
-	# Sun is disrupted first; the parcels then fall onto the ball.
+	# 3. Even when the illustrative black ball is smaller than the estimated
+	# tide radius, a newly infalling star survives intact until real ball contact.
 	var tiny_ball:=Sim.black_ball_radius_au(hole(10.,[0.,0.,0.],[0.,0.,0.],0.0001))
 	ck("tiny draw gives a tiny ball below Rt",absf(tiny_ball-0.00004)<1e-12 and tiny_ball< R*pow(10.,1./3.),tiny_ball)
 	var big:=scene([body_at("试验太阳",1.,[3.*R,0.,0.],[-400.,0.,0.],0.24,R,"star"),
 		hole(10.,[0.,0.,0.],[0.,0.,0.],0.0001)])
-	for i in 400:
+	var reached_tidal_zone:=false
+	for i in 10000:
 		if big.paused or big.bodies.size()==1: break
-		big.step(3.0/365.25/60.)
-	ck("tidal parcels are captured on touching the ball, none passes through",big.bodies.size()==1 and count(big,"capture")==2 and count(big,"fragment")==1 and not big.paused,{"events":big.events.size(),"issue":big.step_issue})
+		big.step(0.0000001)
+		if big.bodies.size()==2:
+			var d:=Sim.distance64(big.bodies[0].p,big.bodies[1].p)
+			if d<R*pow(10.,1./3.) and d>R+tiny_ball and big.events.is_empty():
+				reached_tidal_zone=true
+	ck("crossing the reference tidal radius leaves the actual star intact",reached_tidal_zone)
+	ck("the first ball contact swallows the original whole star once; no parcels",big.bodies.size()==1 and count(big,"capture")==1 and count(big,"fragment")==0 and is_equal_approx(float(big.bodies[0].m),11.) and not big.paused,{"events":big.events.size(),"issue":big.step_issue})
+	# An existing zero-radius material parcel (e.g. a legacy save) is still
+	# ordinary matter. It does not gain a different trigger or duplicate mass.
+	var parcel:=scene([body_at("历史物质团",.01,[tiny_ball*2.,0.,0.],[-500.,0.,0.],.00001,0.,"asteroid"),hole(10.,[0.,0.,0.],[0.,0.,0.],.0001)])
+	for i in 3000:
+		if parcel.paused or parcel.bodies.size()==1:break
+		parcel.step(1e-9)
+	ck("existing point parcel is swallowed at the ball without creating new debris",count(parcel,"capture")==1 and count(parcel,"fragment")==0 and parcel.bodies.size()==1 and absf(float(parcel.bodies[0].m)-10.01)<1e-10,parcel.step_issue)
 	# 4. The known unreasonable consequence, documented not excepted: a
 	# 0.001 Msun hole with the default draw swallows the whole Sun on contact.
 	var small:=scene([body_at("试验太阳",1.,[0.,0.,0.],[0.,0.,0.],0.24,R,"star"),

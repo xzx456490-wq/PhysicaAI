@@ -69,7 +69,7 @@ func _notice_new_events(now: int) -> bool:
 	_forget_pair()
 	status = "confirmed"
 	caption = "%s / %s · %s" % [left,right,result]
-	detail = "根据现场物理事件 #%d" % latest
+	detail = ("显示圆盘首次贴合 · 事件 #%d" if e.get("cause")=="display_disc_contact" else "根据现场物理事件 #%d") % latest
 	notice_until = now + 3000
 	return true
 
@@ -102,53 +102,7 @@ func _projection(discs: Dictionary, i: int, j: int) -> int:
 	if sep <= a.z+b.z: return 2
 	return 1 if sep <= a.w+b.w else 0
 
-# Display-contact rule (user decision 2026-12-09, "画面即判定"): for the
-# edited pair only, drawn discs touching on screen counts as contact while
-# the true gap is inside near_band. Returns the partner index, or -1.
-# Black-hole pairs are excluded: they follow the black-ball rule. Read-only:
-# the caller settles the merge; this only measures. `discs` is injectable so
-# the guardrail logic is testable without a live camera; pass {} to measure
-# from the real viewport.
-func display_contact_partner(edited_index: int, discs: Dictionary = {}) -> int:
-	if lab == null or lab.sim == null or lab.sim.mode != "orbit" or not lab.solar_navigation:
-		return -1
-	var bodies: Array = lab.sim.bodies
-	if edited_index < 0 or edited_index >= bodies.size():
-		return -1
-	var edited_body: Dictionary = bodies[edited_index]
-	if S._bh(edited_body):
-		return -1
-	if discs.is_empty():
-		discs = _discs(bodies)
-	if not discs.has(edited_index):
-		return -1
-	var best := -1
-	var best_sep := INF
-	for j in bodies.size():
-		if j == edited_index:
-			continue
-		var other: Dictionary = bodies[j]
-		if S._bh(other):
-			continue
-		if _projection(discs, edited_index, j) != 2:
-			continue
-		var sep := S.distance64(edited_body.p, other.p)
-		var threshold := S._contact(edited_body, other)
-		if threshold <= 0.0:
-			continue
-		var tide := S.tidal_radius_au(edited_body, other)
-		var extent := maxf(threshold, maxf(tide, float(edited_body.get("physical_radius", 0.0)) + float(other.get("physical_radius", 0.0))))
-		# Same 24x near_band the ruler uses for an edited pair: a dragged
-		# planet passing in front of the Sun's disc at orbital distance stays
-		# far outside it, so the Sun is never swallowed by a passing disc.
-		var near_band := maxf(1e-15, extent * 24.0)
-		if sep > near_band:
-			continue
-		if sep < best_sep:
-			best_sep = sep
-			best = j
-	return best
-
+# Display contacts are resolved by the global UID-based edge observer, not by this ruler.
 func refresh(force := false) -> void:
 	if lab == null or lab.sim == null or lab.sim.mode != "orbit" or not lab.solar_navigation:
 		if not status.is_empty(): clear()
@@ -213,7 +167,7 @@ func refresh(force := false) -> void:
 	if lab.sim.collision_mode != "merge":
 		detail = "碰撞结算已关闭"
 	elif status == "overlap":
-		detail = ("已碰到黑球" if hole else "已达物理阈值")+(" · 暂停摆位，继续后结算" if lab.sim.paused else " · 待求解")
+		detail = ("已碰到黑球"+(" · 暂停摆位" if lab.sim.paused else " · 待求解")) if hole else "三维表面已相交 · 以可见轮廓首次贴合结算"
 	elif hole and d <= S.tidal_radius_au(a,b):
 		detail = "已入潮汐区 · 碰到黑球即吞噬"
 	else:
